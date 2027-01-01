@@ -1,3 +1,4 @@
+import { icon } from "./icons.js?v=2";
 // P3b module: Full Review inbox (All, Out of date manual flags, Suggested links/tags/removals, Saved for later,
 // Import conflicts, Trash, Decision log) and Ask (supporting sources panel, local search only).
 // Zero external calls. No personal names.
@@ -59,7 +60,7 @@ export function renderReviewView(root, state, ctx) {
           <p class="muted" style="margin:4px 0;">Saved version: ${escapeHtml(r.proposal?.savedVersion || "unknown")} · Last checked: ${r.proposal?.lastCheckedAt ? escapeHtml(r.proposal.lastCheckedAt.slice(0, 10)) : "unknown"}</p>
           ${r.proposal?.note ? '<p style="margin:4px 0;">Note: ' + escapeHtml(r.proposal.note) + '</p>' : ""}
           <div class="row-actions" style="margin-top:10px;">
-            ${src.url ? '<a href="' + escapeHtml(src.url) + '" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Compare original ↗</a>' : ""}
+            ${src.url ? '<a href="' + escapeHtml(src.url) + '" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Compare original ' + icon("external-link", { size: 15 }) + '</a>' : ""}
             <button type="button" class="btn btn-sm btn-primary" data-stale-approve="${escapeHtml(r.id)}">Approve update (checked today)</button>
             <button type="button" class="btn btn-sm" data-stale-archive="${escapeHtml(r.id)}">Keep old &amp; archive</button>
             <button type="button" class="btn btn-sm btn-danger" data-stale-reject="${escapeHtml(r.id)}">Reject flag</button>
@@ -97,7 +98,7 @@ export function renderReviewView(root, state, ctx) {
         </div>
         <h3 style="margin:4px 0;"><a href="#/source/${encodeURIComponent(s.id)}" class="footer-link">${escapeHtml(s.title)}</a></h3>
         <div class="row-actions" style="margin-top:10px;">
-          ${s.url ? '<a href="' + escapeHtml(s.url) + '" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Open original ↗</a>' : ""}
+          ${s.url ? '<a href="' + escapeHtml(s.url) + '" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Open original ' + icon("external-link", { size: 15 }) + '</a>' : ""}
           <select class="select" style="max-width:210px;" data-file-select="${escapeHtml(s.id)}" aria-label="Choose topic to file into">
             <option value="">Move to topic…</option>
             ${activeTopics.map((t) => '<option value="' + escapeHtml(t.id) + '">' + escapeHtml(t.name) + '</option>').join("")}
@@ -368,7 +369,7 @@ export function renderAskView(root, state, ctx) {
                 <li style="margin-bottom:10px;">
                   <div><strong><a href="#/source/${encodeURIComponent(s.id)}" class="footer-link">${escapeHtml(s.title)}</a></strong></div>
                   <div class="muted" style="font-size:13px;">${escapeHtml(s.publisher || "unknown")} · ${escapeHtml(s.jurisdiction || "unknown")}</div>
-                  ${s.url ? '<a href="' + escapeHtml(s.url) + '" target="_blank" rel="noopener noreferrer" class="footer-link" style="font-size:13px;">Open original ↗</a>' : ""}
+                  ${s.url ? '<a href="' + escapeHtml(s.url) + '" target="_blank" rel="noopener noreferrer" class="footer-link" style="font-size:13px;">Open original ' + icon("external-link", { size: 15 }) + '</a>' : ""}
                 </li>`).join("") + '</ol>'
             : '<p class="muted" style="margin:0;">Direct links to matching approved sources appear here.</p>'}
           <p class="field-hint" style="margin-top:14px;">A pointer to your sources, not clinical advice. Check the original guideline.</p>

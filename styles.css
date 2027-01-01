@@ -182,3 +182,74 @@ body.study-session-active .main-wrap { padding-bottom: calc(var(--space-8) + env
     display: none !important;
   }
 }
+
+/* Part A & B: Consistent SVG icon alignment, Demo mode banner, 1280px single-row header, mobile single-row header, and 768px tablet layout */
+.ui-icon { display: inline-block; vertical-align: -0.15em; flex-shrink: 0; }
+.btn .ui-icon, .footer-link .ui-icon { vertical-align: middle; }
+.meta-sep { color: var(--color-text-muted); margin: 0 4px; }
+
+.demo-banner {
+  background: var(--color-info-bg);
+  color: var(--color-info-text);
+  border-bottom: 1px solid var(--color-border);
+  padding: var(--space-2) var(--space-5);
+}
+.demo-banner-inner {
+  max-width: var(--layout-desktop-width);
+  margin: 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
+.demo-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-size-sm);
+}
+
+/* A-01: Keep desktop header on a single clean row at 1280px and 1440px */
+@media (min-width: 1024px) {
+  .header-inner { flex-wrap: nowrap; gap: var(--space-3); padding: var(--space-2) var(--space-4); }
+  .brand { flex-shrink: 0; white-space: nowrap; }
+  .desktop-nav { flex-wrap: nowrap; gap: 2px; min-width: 0; }
+  .desktop-nav a { white-space: nowrap; padding: 6px 10px; font-size: var(--font-size-sm); }
+  .header-meta { flex-wrap: nowrap; flex-shrink: 0; gap: 6px; }
+  .header-meta .btn-sm { padding: 6px 10px; white-space: nowrap; }
+}
+
+/* A-02: Single-row mobile header (<1024px) */
+@media (max-width: 1023px) {
+  .header-inner { justify-content: space-between; flex-wrap: nowrap; gap: var(--space-2); padding: var(--space-2) var(--space-4); }
+  .demo-banner { padding: var(--space-2) var(--space-4); }
+}
+
+/* A-03: Sensible 2-column tablet layout at 700px-1023px (e.g. 768x1024) */
+@media (min-width: 700px) and (max-width: 1023px) {
+  .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .rating-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .main-wrap { padding-left: var(--space-6); padding-right: var(--space-6); }
+}
+
+/* A-06: Clean locator row & inline form alignment */
+.locator-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.locator-row:last-of-type { border-bottom: none; }
+
+/* S7-5: keep the "Demo mode" banner label on one line at 360/390/412 px */
+.demo-banner-text strong { white-space: nowrap; }
+.demo-banner-text { min-width: 0; }
+.demo-banner-text > span { min-width: 0; }
+@media (max-width: 480px) {
+  .demo-banner { padding-left: var(--space-4); padding-right: var(--space-4); }
+}

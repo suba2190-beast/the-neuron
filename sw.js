@@ -1,7 +1,7 @@
 // Service Worker for The Neuron (v2)
 // Offline-first app shell with network-first for code assets so upgrades apply cleanly. Zero external requests.
 
-const CACHE_NAME = "the-neuron-shell-v5";
+const CACHE_NAME = "the-neuron-shell-v6";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -10,6 +10,10 @@ const APP_SHELL = [
   "./app.js",
   "./app.js?v=2",
   "./sample-data.js?v=2",
+  "./demo-data.js",
+  "./demo-data.js?v=2",
+  "./icons.js",
+  "./icons.js?v=2",
   "./search.js?v=2",
   "./db.js?v=2",
   "./tokens.css?v=2",
