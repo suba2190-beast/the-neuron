@@ -1,121 +1,104 @@
 <!DOCTYPE html>
 <html lang="en-AU">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#0F5C6E">
-  <meta name="description" content="The Neuron — private local-first guide to the guides for Australian GP study.">
-  <title>The Neuron — Guide to the guides</title>
-  <meta name="apple-mobile-web-app-title" content="The Neuron">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0E665E">
+  <meta name="description" content="Private local-first guide to the guides for Australian GP study. Stores data on this device only.">
+  <title>The Neuron</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./tokens.css?v=2">
+  <link rel="stylesheet" href="./styles.css?v=2">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
 
-  <div class="app-shell">
-    <!-- Desktop book-style sidebar -->
-    <aside class="sidebar" aria-label="Library navigation">
-      <div class="sidebar-brand">
-        <div class="brand-row">
-          <img src="./icons/icon.svg" alt="" class="brand-icon" width="32" height="32">
-          <div>
-            <div class="brand-title">The Neuron</div>
-            <div class="brand-sub">Guide to the guides</div>
-          </div>
-        </div>
-        <button type="button" class="device-pill" data-nav="backup" title="All data is stored in this browser only. Click for backup and transfer.">
-          <span class="pill-dot" aria-hidden="true"></span>
-          This device only
-        </button>
-      </div>
+  <div id="update-banner" class="banner banner-warn" role="alert" hidden>
+    <span>A newer version of The Neuron is open in another tab or ready to load.</span>
+    <button type="button" class="btn btn-sm" id="reload-app-btn">Reload now</button>
+  </div>
 
-      <nav class="primary-nav" aria-label="Primary">
-        <button type="button" class="nav-item" data-nav="home">
-          <span>Home</span>
-        </button>
-        <button type="button" class="nav-item" data-nav="inbox">
-          <span>Inbox</span>
-          <span class="nav-badge" id="sidebar-inbox-count">0</span>
-        </button>
-        <button type="button" class="nav-item" data-nav="library">
-          <span>Library</span>
-        </button>
-        <button type="button" class="nav-item" data-nav="backup">
-          <span>Backup &amp; Data</span>
-        </button>
+  <div id="offline-banner" class="banner banner-info" role="status" hidden>
+    <span>Offline — your library, notes and saved items are still available on this device.</span>
+  </div>
+
+  <div id="migration-error-banner" class="banner banner-danger" role="alert" hidden>
+    <span id="migration-error-text"></span>
+    <button type="button" class="btn btn-sm" id="retry-migration-btn">Retry</button>
+  </div>
+
+  <header class="top-header" role="banner">
+    <div class="header-inner">
+      <a href="#/home" class="brand" aria-label="The Neuron home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <circle cx="12" cy="12" r="3.5" fill="currentColor"></circle>
+            <line x1="12" y1="8.5" x2="12" y2="3"></line>
+            <line x1="15" y1="10.2" x2="20" y2="7"></line>
+            <line x1="15" y1="13.8" x2="20" y2="17"></line>
+            <line x1="9" y1="13.8" x2="4" y2="17"></line>
+            <line x1="9" y1="10.2" x2="4" y2="7"></line>
+          </svg>
+        </span>
+        <span class="brand-name">The Neuron</span>
+      </a>
+
+      <nav class="desktop-nav" aria-label="Primary navigation">
+        <a href="#/home" data-nav="home">Today</a>
+        <a href="#/library" data-nav="library">Library</a>
+        <a href="#/capture" data-nav="capture">Capture</a>
+        <a href="#/search" data-nav="search">Search</a>
+        <a href="#/ask" data-nav="ask">Ask</a>
+        <a href="#/study" data-nav="study">Study</a>
+        <a href="#/progress" data-nav="progress">Progress</a>
+        <a href="#/review" data-nav="review">Review <span class="nav-count" id="nav-review-count" hidden>0</span></a>
       </nav>
 
-      <div class="sidebar-section">
-        <div class="sidebar-section-header">
-          <span>Contents</span>
-          <button type="button" class="text-btn" id="sidebar-add-topic-btn">+ Topic</button>
-        </div>
-        <div id="sidebar-topics" class="sidebar-topics" role="tree" aria-label="Topics"></div>
+      <div class="header-meta">
+        <span class="chip chip-device" id="header-device-chip" title="All data stays on this device. No cloud sync.">
+          <span class="chip-dot" aria-hidden="true"></span>This device only
+        </span>
+        <span class="chip chip-sample" id="sample-badge" hidden>Sample content</span>
+        <button type="button" class="btn btn-ghost btn-sm desktop-only" id="focus-mode-btn" aria-pressed="false">Focus mode</button>
+        <a href="#/settings" class="btn btn-ghost btn-sm desktop-only" data-nav="settings">Settings</a>
       </div>
-
-      <div class="sidebar-footer">
-        <span class="ai-off-chip">AI: Off (local only)</span>
-      </div>
-    </aside>
-
-    <!-- Main column -->
-    <div class="workspace">
-      <header class="topbar">
-        <div class="mobile-brand">
-          <img src="./icons/icon.svg" alt="" class="brand-icon" width="26" height="26">
-          <span class="mobile-brand-name">The Neuron</span>
-          <span class="brand-sub">Guide to the guides</span>
-          <span class="device-pill-sm" title="Data is stored on this device only">Local only</span>
-        </div>
-
-        <form class="search-form" id="search-form" role="search">
-          <label for="global-search" class="sr-only">Search library</label>
-          <input
-            id="global-search"
-            type="search"
-            class="search-input"
-            placeholder="Search titles, URLs, notes, topics… (press /)"
-            autocomplete="off"
-          >
-          <button type="button" id="search-clear-btn" class="search-clear hidden" aria-label="Clear search">&times;</button>
-        </form>
-
-        <button type="button" class="btn btn-primary" id="open-save-btn">+ Save link</button>
-      </header>
-
-      <main id="main-content" class="main-content" tabindex="-1">
-        <!-- Dynamic views rendered here -->
-      </main>
     </div>
-  </div>
+  </header>
 
-  <!-- Mobile bottom navigation -->
-  <nav class="mobile-nav" aria-label="Mobile navigation">
-    <button type="button" class="mobile-nav-item" data-nav="home">
-      <span>Home</span>
-    </button>
-    <button type="button" class="mobile-nav-item" data-nav="inbox">
-      <span>Inbox</span>
-      <span class="mobile-badge" id="mobile-inbox-count">0</span>
-    </button>
-    <button type="button" class="mobile-nav-item" data-nav="library">
-      <span>Library</span>
-    </button>
-    <button type="button" class="mobile-nav-item" data-nav="backup">
-      <span>Backup</span>
-    </button>
+  <main id="main-content" class="main-wrap" tabindex="-1">
+    <div id="view-root" class="view-root">
+      <p class="muted">Loading local library…</p>
+    </div>
+  </main>
+
+  <footer class="app-footer" role="contentinfo">
+    <div class="footer-inner">
+      <span class="chip chip-device"><span class="chip-dot" aria-hidden="true"></span>This device only</span>
+      <span class="footer-text">Your library, notes and study history stay on this device. No cloud sync. Never enter patient details.</span>
+      <span class="footer-backup" id="footer-backup-status">Last backup: not yet</span>
+      <a href="#/settings" class="footer-link">Settings &amp; backup</a>
+      <a href="#/help" class="footer-link">Help</a>
+    </div>
+  </footer>
+
+  <button type="button" class="mobile-fab" id="mobile-fab" aria-label="Save something">
+    <span aria-hidden="true">+</span> Save
+  </button>
+
+  <nav class="mobile-bottom-nav" aria-label="Mobile navigation">
+    <a href="#/home" data-mnav="home"><span>Today</span></a>
+    <a href="#/library" data-mnav="library"><span>Library</span></a>
+    <a href="#/study" data-mnav="study"><span>Study</span></a>
+    <a href="#/review" data-mnav="review"><span>Review <span class="nav-count" id="mnav-review-count" hidden>0</span></span></a>
+    <a href="#/more" data-mnav="more"><span>More</span></a>
   </nav>
 
-  <!-- Modal container -->
-  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-    <div class="modal-card" id="modal-card"></div>
-  </div>
+  <div id="sheet-scrim" class="sheet-scrim" hidden></div>
+  <div id="sheet-root" class="sheet-root" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden></div>
 
-  <!-- Live toast announcements -->
-  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="./app.js"></script>
+  <script type="module" src="./app.js?v=2"></script>
 </body>
 </html>

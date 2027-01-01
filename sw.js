@@ -1,15 +1,27 @@
-// Service Worker for The Neuron (Phase 1)
-// Offline-first static app shell cache. Zero external network requests.
+// Service Worker for The Neuron (v2)
+// Offline-first app shell with network-first for code assets so upgrades apply cleanly. Zero external requests.
 importScripts("./icon-data.js");
 
-const CACHE_NAME = "the-neuron-shell-v2";
+const CACHE_NAME = "the-neuron-shell-v4";
 const ICON_DATA = self.THE_NEURON_ICONS;
 const APP_SHELL = [
   "./",
   "./index.html",
+  "./tokens.css",
   "./styles.css",
   "./app.js",
+  "./app.js?v=2",
+  "./sample-data.js?v=2",
+  "./search.js?v=2",
+  "./db.js?v=2",
+  "./tokens.css?v=2",
+  "./styles.css?v=2",
   "./db.js",
+  "./capture.js",
+  "./p2c.js",
+  "./study.js",
+  "./review.js",
+  "./restricted.js",
   "./search.js",
   "./sample-data.js",
   "./manifest.webmanifest",
@@ -41,7 +53,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
     await Promise.all(keys
-      .filter((k) => k !== CACHE_NAME && (k.startsWith("hari-gp-shell-") || k.startsWith("the-neuron-shell-")))
+      .filter((k) => k !== CACHE_NAME && k.includes("-shell-"))
       .map((k) => caches.delete(k)));
     await self.clients.claim();
   })());
@@ -58,7 +70,6 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Navigation requests (including Android share_target GET ?title=...&text=...&url=...)
   if (event.request.mode === "navigate") {
     event.respondWith((async () => {
       try {
@@ -77,12 +88,16 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  // Network-first for app assets with instant cache fallback offline
   event.respondWith((async () => {
     const cache = await caches.open(CACHE_NAME);
-    const cached = await cache.match(event.request);
-    if (cached) return cached;
-    const resp = await fetch(event.request);
-    if (resp && resp.ok) await cache.put(event.request, resp.clone());
-    return resp;
+    try {
+      const resp = await fetch(event.request);
+      if (resp && resp.ok) await cache.put(event.request, resp.clone());
+      return resp;
+    } catch {
+      const cached = await cache.match(event.request);
+      return cached || Response.error();
+    }
   })());
 });

@@ -1,1468 +1,1139 @@
-// The Neuron — Phase 1 Monday Slice
-// Local-first PWA: zero external/paid calls, AI off, IndexedDB + JSON backup/restore.
+// The Neuron v2 — Main application shell (P2a + P2b complete; P2c/P3a/P3b scaffolded cleanly).
+// Direction A (Calm clinical), zero external network calls, local-only, no personal names.
 
 import {
-  ensureInitialized,
-  getAllData,
-  saveTopic,
-  deleteTopic,
-  saveSource,
-  deleteSource,
-  saveNote,
-  deleteNote,
-  loadSampleLibrary,
-  clearAllData,
-  buildBackupPayload,
-  validateBackupPayload,
-  restoreBackup,
-  normalizeUrl,
-  isValidHttpUrl
-} from "./db.js";
-import {
-  escapeHtml,
-  highlightMatches,
-  runSearch,
-  parseShareTargetParams
-} from "./search.js";
+  ensureReady, getAllData, setMeta, saveTopic, deleteTopic, saveSource, saveNote,
+  saveGlossaryTerm, saveReviewItem, appendReviewLog, moveToTrash, restoreFromTrash,
+  purgeFromTrash, getAttachmentBlob, getStorageStatus, loadSampleLibrary, clearAllData,
+  buildFullBackupPayload, buildLibraryBackupPayload, validateBackupPayload,
+  previewBackupImport, restoreBackup, onDatabaseVersionChange, onDatabaseBlocked,
+  resetDbConnection
+} from "./db.js?v=2";
+import { buildVideoTimestampUrl, buildBookmarkletHref, detectPatientDataWarning } from "./restricted.js";
+import { runSearch, escapeHtml, highlightMatches } from "./search.js?v=2";
+import { parseShareTargetParams, renderCaptureView } from "./capture.js";
+import { renderLibraryView, renderSourceDetailView, renderGlossaryView, renderRelationshipsView, buildLibraryMarkdown } from "./p2c.js";
+import { renderStudyView, renderProgressView, DEFAULT_LEITNER_INTERVALS } from "./study.js";
+import { renderReviewView, renderAskView } from "./review.js";
 
-const state = {
-  topics: [],
-  sources: [],
-  notes: [],
-  meta: {},
-  view: "home", // home | inbox | library | topic | source | search | backup
-  activeTopicId: null,
-  activeSourceId: null,
-  inboxFilter: "all", // all | unread | reviewed
-  searchQuery: "",
-  previousView: "home"
+let state = {
+  topics: [], sources: [], notes: [], attachments: [], glossary: [],
+  relations: [], reviewItems: [], reviewLog: [], questions: [], flashcards: [],
+  attempts: [], sessions: [], sourceInventory: [], meta: {}
 };
 
-const $main = document.getElementById("main-content");
-const $sidebarTopics = document.getElementById("sidebar-topics");
-const $sidebarInboxCount = document.getElementById("sidebar-inbox-count");
-const $mobileInboxCount = document.getElementById("mobile-inbox-count");
-const $searchInput = document.getElementById("global-search");
-const $searchClear = document.getElementById("search-clear-btn");
-const $modalBackdrop = document.getElementById("modal-backdrop");
-const $modalCard = document.getElementById("modal-card");
-const $toast = document.getElementById("toast");
-
+let searchQuery = "";
+let searchFilters = { status: "approved", topicId: "", type: "", date: "", readingState: "" };
+let reviewTab = "saved"; // saved | conflicts | trash
 let toastTimer = null;
 
 function showToast(msg) {
-  $toast.textContent = msg;
-  $toast.classList.remove("hidden");
+  const el = document.getElementById("toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $toast.classList.add("hidden"), 3200);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
 }
 
-function formatDate(iso) {
-  if (!iso) return "Never";
-  try {
-    return new Date(iso).toLocaleString("en-AU", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit"
-    });
-  } catch {
-    return iso;
+function getGreeting() {
+  const h = new Date().getHours();
+  if (h < 12) return "Good morning";
+  if (h < 18) return "Good afternoon";
+  return "Good evening";
+}
+
+function formatBytes(b) {
+  if (!b || b <= 0) return "0 B";
+  if (b < 1024) return b + " B";
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB";
+  if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + " MB";
+  return (b / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+}
+
+function formatDateShort(iso) {
+  if (!iso || iso === "unknown") return "unknown";
+  try { return new Date(iso).toLocaleDateString("en-AU", { day: "numeric", month: "short", year: "numeric" }); }
+  catch { return String(iso); }
+}
+
+function isMobileViewport() {
+  return window.innerWidth < 1024;
+}
+
+async function refreshState() {
+  const fresh = await getAllData({ includeAttachmentBlobs: false });
+  if (!state) state = fresh;
+  else Object.assign(state, fresh);
+  updateShellIndicators();
+}
+
+function updateShellIndicators() {
+  const activeSources = state.sources.filter((s) => !s.deletedAt);
+  const unreadInbox = activeSources.filter((s) => s.status === "inbox" && s.readingState !== "reviewed").length;
+  const pendingReview = state.reviewItems.filter((r) => r.status === "pending").length;
+  const reviewTotal = unreadInbox + pendingReview;
+
+  for (const id of ["nav-review-count", "mnav-review-count"]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.textContent = String(reviewTotal);
+    el.hidden = reviewTotal === 0;
   }
-}
 
-function accessLabel(status) {
-  if (status === "login_required") return "Login required";
-  if (status === "subscription") return "Subscription";
-  if (status === "unknown") return "Access unknown";
-  return "Public";
-}
+  const hasSample = Boolean(state.meta.sampleDataLoaded) || activeSources.some((s) => s.origin === "sample");
+  const sampleBadge = document.getElementById("sample-badge");
+  if (sampleBadge) sampleBadge.hidden = !hasSample;
 
-function getTopicById(id) {
-  return state.topics.find((t) => t.id === id) || null;
-}
-
-function getSourceById(id) {
-  return state.sources.find((s) => s.id === id) || null;
-}
-
-function getInboxSources() {
-  return state.sources
-    .filter((s) => s.status === "inbox" || !s.topicIds || s.topicIds.length === 0)
-    .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-}
-
-function getSourcesForTopic(topicId, includeChildren = false) {
-  const ids = new Set([topicId]);
-  if (includeChildren) {
-    for (const t of state.topics) {
-      if (t.parentId === topicId) ids.add(t.id);
-    }
+  const footerBackup = document.getElementById("footer-backup-status");
+  if (footerBackup) {
+    const last = state.meta.lastFullBackupAt || state.meta.lastBackupAt;
+    footerBackup.textContent = "Last backup: " + (last ? formatDateShort(last) : "not yet");
   }
-  return state.sources
-    .filter((s) => Array.isArray(s.topicIds) && s.topicIds.some((id) => ids.has(id)))
-    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+
+  const textSize = state.meta.settings?.textSize || "default";
+  document.documentElement.setAttribute("data-text-size", textSize);
+  const focus = Boolean(state.meta.settings?.focusMode);
+  document.body.classList.toggle("focus-mode", focus);
+  const focusBtn = document.getElementById("focus-mode-btn");
+  if (focusBtn) focusBtn.setAttribute("aria-pressed", String(focus));
 }
 
-function getSortedTopics() {
-  return [...state.topics].sort((a, b) => (a.order - b.order) || a.name.localeCompare(b.name));
-}
-
-function getHierarchicalTopics() {
-  const sorted = getSortedTopics();
-  const parents = sorted.filter((t) => !t.parentId);
-  const out = [];
-  for (const p of parents) {
-    out.push(p);
-    for (const c of sorted.filter((x) => x.parentId === p.id)) {
-      out.push(c);
-    }
-  }
-  const seen = new Set(out.map((t) => t.id));
-  for (const t of sorted) {
-    if (!seen.has(t.id)) out.push(t);
-  }
-  return out;
-}
-
-function topicOptionsHtml(selectedId = "") {
-  const sorted = getSortedTopics();
-  const parents = sorted.filter((t) => !t.parentId);
-  let html = "";
-  for (const p of parents) {
-    html += `<option value="${escapeHtml(p.id)}" ${selectedId === p.id ? "selected" : ""}>${escapeHtml(p.name)}</option>`;
-    const children = sorted.filter((c) => c.parentId === p.id);
-    for (const c of children) {
-      html += `<option value="${escapeHtml(c.id)}" ${selectedId === c.id ? "selected" : ""}>&nbsp;&nbsp;↳ ${escapeHtml(c.name)}</option>`;
-    }
-  }
-  return html;
-}
-
-async function refreshData() {
-  const data = await getAllData();
-  state.topics = data.topics;
-  state.sources = data.sources;
-  state.notes = data.notes;
-  state.meta = data.meta;
-  renderChrome();
-  renderMain();
-}
-
-function navigate(view, opts = {}) {
-  if (view !== "search" && state.view !== view) {
-    state.previousView = state.view;
-  }
-  state.view = view;
-  if (opts.topicId !== undefined) state.activeTopicId = opts.topicId;
-  if (opts.sourceId !== undefined) state.activeSourceId = opts.sourceId;
-  if (view !== "search" && !opts.keepSearch) {
-    state.searchQuery = "";
-    $searchInput.value = "";
-    $searchClear.classList.add("hidden");
-  }
-  renderChrome();
-  renderMain();
-  window.scrollTo({ top: 0, behavior: "instant" });
-}
-
-function renderChrome() {
-  const inboxCount = getInboxSources().length;
-  $sidebarInboxCount.textContent = String(inboxCount);
-  $mobileInboxCount.textContent = String(inboxCount);
-
-  document.querySelectorAll("[data-nav]").forEach((btn) => {
-    const target = btn.getAttribute("data-nav");
-    const isActive =
-      state.view === target ||
-      (target === "library" && state.view === "topic");
-    btn.classList.toggle("active", isActive);
+function setActiveNav(routeKey) {
+  document.querySelectorAll("[data-nav]").forEach((a) => {
+    a.classList.toggle("active", a.getAttribute("data-nav") === routeKey);
   });
+  document.querySelectorAll("[data-mnav]").forEach((a) => {
+    a.classList.toggle("active", a.getAttribute("data-mnav") === routeKey);
+  });
+}
 
-  // Render book-style sidebar topics
-  const sorted = getSortedTopics();
-  const parents = sorted.filter((t) => !t.parentId);
-  let html = "";
-  for (const p of parents) {
-    const pCount = getSourcesForTopic(p.id, true).length;
-    const pActive = state.view === "topic" && state.activeTopicId === p.id;
-    html += `<button type="button" class="tree-topic-btn ${pActive ? "active" : ""}" data-open-topic="${escapeHtml(p.id)}" role="treeitem">
-      <span>${escapeHtml(p.name)}</span>
-      <span class="tree-count">${pCount}</span>
-    </button>`;
-    const children = sorted.filter((c) => c.parentId === p.id);
-    for (const c of children) {
-      const cCount = getSourcesForTopic(c.id, false).length;
-      const cActive = state.view === "topic" && state.activeTopicId === c.id;
-      html += `<button type="button" class="tree-topic-btn tree-subtopic ${cActive ? "active" : ""}" data-open-topic="${escapeHtml(c.id)}" role="treeitem">
-        <span>↳ ${escapeHtml(c.name)}</span>
-        <span class="tree-count">${cCount}</span>
-      </button>`;
+function openCaptureSheet(prefill = {}) {
+  const scrim = document.getElementById("sheet-scrim");
+  const root = document.getElementById("sheet-root");
+  scrim.hidden = false;
+  root.hidden = false;
+
+  function forceClose() {
+    scrim.hidden = true;
+    root.hidden = true;
+    root.innerHTML = "";
+  }
+
+  function hasUnsavedInput() {
+    const inputs = root.querySelectorAll("input[type='text'], input[type='url'], textarea");
+    for (const el of inputs) {
+      if (el.id === "cap-book-title" && el.value.trim() === (state.meta.lastBookTitle || "").trim()) continue;
+      if (el.value && el.value.trim().length > 0 && el.value.trim() !== (prefill.url || "").trim() && el.value.trim() !== (prefill.title || "").trim() && el.value.trim() !== (prefill.text || "").trim()) {
+        return true;
+      }
+    }
+    const fileEl = root.querySelector("#cap-pdf-file");
+    if (fileEl && fileEl.files && fileEl.files.length > 0) return true;
+    return false;
+  }
+
+  function requestClose() {
+    if (!hasUnsavedInput()) { forceClose(); return; }
+    let bar = root.querySelector("#sheet-discard-confirm");
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.id = "sheet-discard-confirm";
+      bar.className = "card card-warn";
+      bar.setAttribute("role", "alertdialog");
+      bar.innerHTML = '<p style="margin:0 0 8px;"><strong>Discard unsaved entry?</strong> Your entered text will be lost.</p><div class="row-actions"><button type="button" class="btn btn-primary" id="sheet-keep-btn">Keep editing</button><button type="button" class="btn btn-danger" id="sheet-discard-btn">Discard</button></div>';
+      root.prepend(bar);
+      bar.querySelector("#sheet-keep-btn")?.addEventListener("click", () => bar.remove());
+      bar.querySelector("#sheet-discard-btn")?.addEventListener("click", forceClose);
     }
   }
-  $sidebarTopics.innerHTML = html || `<p class="muted">No topics yet.</p>`;
+
+  scrim.onclick = requestClose;
+  renderCaptureView(root, state, {
+    isSheet: true,
+    prefill,
+    onClose: requestClose,
+    onSaved: async (_saved, msg) => {
+      close();
+      await refreshState();
+      showToast(msg || "Saved");
+      renderRoute();
+    }
+  });
 }
 
-function renderMain() {
-  switch (state.view) {
-    case "home":
-      renderHome();
-      break;
-    case "inbox":
-      renderInbox();
-      break;
-    case "library":
-      renderLibrary();
-      break;
-    case "topic":
-      renderTopicDetail();
-      break;
-    case "source":
-      renderSourceDetail();
-      break;
-    case "search":
-      renderSearchResults();
-      break;
-    case "backup":
-      renderBackup();
-      break;
-    default:
-      renderHome();
+function renderSourceRow(s, query = "") {
+  const titleHtml = query ? highlightMatches(s.title, query) : escapeHtml(s.title);
+  const locText = (s.locators || []).map((l) => l.value).filter(Boolean).join(" · ");
+  const isRestricted = s.accessStatus === "login_required" || s.accessStatus === "subscription";
+  const isIntl = s.jurisdiction && s.jurisdiction !== "AU" && s.jurisdiction !== "unknown";
+
+  let openAction = "";
+  if (s.type === "video" && s.url) {
+    const startSec = s.video?.startSec ?? s.locators?.find((l) => typeof l.startSec === "number")?.startSec ?? null;
+    const deep = startSec !== null ? buildVideoTimestampUrl(s.url, startSec) : null;
+    openAction = `<a href="${escapeHtml(deep || s.url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">${deep ? "Open at timestamp ↗" : "Open video ↗"}</a>`;
+  } else if (s.type === "pdf" && s.attachmentId) {
+    openAction = `<button type="button" class="btn btn-sm btn-primary" data-open-pdf="${escapeHtml(s.attachmentId)}">Open PDF</button>`;
+  } else if (s.url) {
+    const anchor = s.locators?.find((l) => l.kind === "anchor" && l.value.startsWith("#"))?.value || "";
+    const href = anchor && !s.url.includes("#") ? s.url + anchor : s.url;
+    openAction = `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">Open original ↗</a>`;
   }
-}
-
-function renderSourceCard(source, { showFileControl = false, highlightQuery = "" } = {}) {
-  const noteCount = state.notes.filter((n) => n.sourceId === source.id).length;
-  const titleHtml = highlightQuery
-    ? highlightMatches(source.title, highlightQuery)
-    : escapeHtml(source.title);
-  const urlHtml = highlightQuery
-    ? highlightMatches(source.url, highlightQuery)
-    : escapeHtml(source.url);
-
-  const topicBadges = (source.topicIds || [])
-    .map((tid) => {
-      const t = getTopicById(tid);
-      if (!t) return "";
-      return `<button type="button" class="badge badge-topic" data-open-topic="${escapeHtml(t.id)}">${escapeHtml(t.name)}</button>`;
-    })
-    .join("");
-
-  const accessBadge =
-    source.accessStatus === "login_required" || source.accessStatus === "subscription"
-      ? `<span class="badge badge-warning">${escapeHtml(accessLabel(source.accessStatus))}</span>`
-      : "";
-
-  const readBadge =
-    source.readingState === "reviewed"
-      ? `<span class="badge badge-success">Reviewed</span>`
-      : `<span class="badge">Unread</span>`;
-
-  const fileHtml = showFileControl
-    ? `<div class="actions-row" style="margin-top:4px;">
-        <label class="sr-only" for="file-select-${escapeHtml(source.id)}">Choose topic</label>
-        <select id="file-select-${escapeHtml(source.id)}" class="select" style="width:auto;min-width:190px;padding:6px 10px;">
-          <option value="">Choose a topic…</option>
-          ${topicOptionsHtml()}
-        </select>
-        <button type="button" class="btn btn-primary btn-sm" data-quick-file="${escapeHtml(source.id)}">File to topic</button>
-      </div>`
-    : "";
 
   return `
-    <article class="source-card" data-source-id="${escapeHtml(source.id)}">
-      <div class="source-header">
-        <div>
-          <button type="button" class="source-title-btn" data-open-source="${escapeHtml(source.id)}">${titleHtml}</button>
-          <div class="source-url">${urlHtml}</div>
-        </div>
+    <article class="source-row">
+      <div class="source-meta">
+        <span class="badge badge-approved">${escapeHtml(s.type.toUpperCase())}</span>
+        ${s.origin === "sample" ? '<span class="badge badge-info">Sample</span>' : ""}
+        ${s.publisher ? `<span>${escapeHtml(s.publisher)}</span>` : ""}
+        ${s.jurisdiction && s.jurisdiction !== "unknown" ? `<span class="badge ${isIntl ? "badge-warn" : "badge-info"}">${escapeHtml(s.jurisdiction)}</span>` : '<span class="muted">Jurisdiction: unknown</span>'}
+        <span>Date: ${escapeHtml(s.publicationDate || "unknown")}</span>
+        ${isRestricted ? '<span class="badge badge-warn">Login required — locator only</span>' : ""}
+        ${s.staleState && s.staleState !== "none" ? `<span class="badge badge-warn">${escapeHtml(s.staleState.replace("_", " "))}</span>` : ""}
       </div>
-      <div class="badges-row">
-        ${topicBadges || `<span class="badge badge-info">Inbox (unfiled)</span>`}
-        ${accessBadge}
-        ${readBadge}
-        <span class="badge">${noteCount} ${noteCount === 1 ? "note" : "notes"}</span>
-      </div>
-      ${fileHtml}
-      <div class="actions-row">
-        <a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary" data-mark-opened="${escapeHtml(source.id)}">Open original ↗</a>
-        <button type="button" class="btn btn-sm" data-open-source="${escapeHtml(source.id)}">Notes &amp; details</button>
-        <button type="button" class="btn btn-sm" data-toggle-read="${escapeHtml(source.id)}">${source.readingState === "reviewed" ? "Mark unread" : "Mark reviewed"}</button>
+      <h3 class="source-title"><a href="#/source/${encodeURIComponent(s.id)}">${titleHtml}</a></h3>
+      ${locText ? `<div><span class="locator-pill">${escapeHtml(locText)}</span></div>` : ""}
+      ${s.type === "image" ? `<div class="image-placeholder"><span aria-hidden="true">[Image link]</span><span>${escapeHtml(s.image?.description || "External link only — remote images are not loaded.")}</span></div>` : ""}
+      ${isRestricted ? '<p class="field-hint" style="margin:0;">Text not stored; opens in your browser after login.</p>' : ""}
+      <div class="source-actions">
+        ${openAction}
+        <a href="#/source/${encodeURIComponent(s.id)}" class="btn btn-sm">Details</a>
       </div>
     </article>
   `;
 }
 
-function renderHome() {
-  const inboxCount = getInboxSources().length;
-  const filedCount = state.sources.length - inboxCount;
-  const lastBackup = state.meta.lastBackupAt ? formatDate(state.meta.lastBackupAt) : "Not backed up yet";
-  const recent = [...state.sources]
-    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""))
-    .slice(0, 6);
-
-  const emptyCallout =
-    state.sources.length === 0
-      ? `<div class="card">
-          <h2>Welcome to The Neuron</h2>
-          <p class="muted">Everything you save stays in this browser on this device. No cloud account, no recurring cost, and AI is off.</p>
-          <div class="actions-row">
-            <button type="button" class="btn btn-primary" id="home-first-save-btn">+ Save your first link</button>
-            <button type="button" class="btn" id="home-load-sample-btn">Load sample library (demo data)</button>
-          </div>
-        </div>`
-      : "";
-
-  $main.innerHTML = `
-    <div class="page-header">
-      <div>
-        <h1>Home</h1>
-        <p class="muted">Find a saved guideline in seconds, or save a link for later.</p>
+function renderNoteCard(n, query = "") {
+  const label = n.kind === "pearl" ? "Personal pearl" : "Personal note";
+  const body = query ? highlightMatches(n.text, query) : escapeHtml(n.text);
+  return `
+    <article class="card card-note">
+      <div class="source-meta" style="margin-bottom:6px;">
+        <span class="badge badge-note">${label}</span>
+        <span>Not published guidance</span>
       </div>
-    </div>
-
-    <div class="card">
-      <h2>Quick save a link</h2>
-      <form id="quick-save-form" class="quick-capture-form">
-        <label for="quick-url" class="sr-only">Link URL</label>
-        <input id="quick-url" type="url" placeholder="Paste a link (https://…)" required>
-        <button type="submit" class="btn btn-primary">Save to Inbox</button>
-        <button type="button" class="btn" id="quick-more-btn">Add with title &amp; note</button>
-      </form>
-    </div>
-
-    <div class="stats-grid">
-      <button type="button" class="stat-card" data-nav="inbox">
-        <div class="stat-value">${inboxCount}</div>
-        <div class="stat-label">Inbox (unfiled)</div>
-      </button>
-      <button type="button" class="stat-card" data-nav="library">
-        <div class="stat-value">${filedCount}</div>
-        <div class="stat-label">Filed sources</div>
-      </button>
-      <button type="button" class="stat-card" data-nav="library">
-        <div class="stat-value">${state.topics.length}</div>
-        <div class="stat-label">Topics</div>
-      </button>
-      <button type="button" class="stat-card" data-nav="backup">
-        <div class="stat-value" style="font-size:1rem;padding-top:4px;">${escapeHtml(lastBackup)}</div>
-        <div class="stat-label">Last backup (local only)</div>
-      </button>
-    </div>
-
-    ${emptyCallout}
-
-    ${recent.length > 0 ? `
-      <section aria-label="Recently saved">
-        <h2>Recently saved</h2>
-        ${recent.map((s) => renderSourceCard(s)).join("")}
-      </section>
-    ` : ""}
+      <p style="margin:0;">${body}</p>
+    </article>
   `;
-
-  document.getElementById("quick-save-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const urlInput = document.getElementById("quick-url");
-    const rawUrl = urlInput.value.trim();
-    if (!isValidHttpUrl(rawUrl)) {
-      showToast("Please paste a valid http:// or https:// link.");
-      return;
-    }
-    const dup = state.sources.find((s) => s.normalizedUrl === normalizeUrl(rawUrl));
-    if (dup) {
-      openSaveModal({ url: rawUrl, duplicateSource: dup });
-      return;
-    }
-    await saveSource({ url: rawUrl, topicIds: [] });
-    urlInput.value = "";
-    showToast("Saved to Inbox.");
-    await refreshData();
-  });
-
-  document.getElementById("quick-more-btn")?.addEventListener("click", () => {
-    const rawUrl = document.getElementById("quick-url")?.value.trim() || "";
-    openSaveModal({ url: rawUrl });
-  });
-
-  document.getElementById("home-first-save-btn")?.addEventListener("click", () => openSaveModal());
-  document.getElementById("home-load-sample-btn")?.addEventListener("click", async () => {
-    await loadSampleLibrary();
-    showToast("Loaded sample library.");
-    await refreshData();
-  });
 }
 
-function renderInbox() {
-  const allInbox = getInboxSources();
-  const filtered = allInbox.filter((s) => {
-    if (state.inboxFilter === "unread") return s.readingState !== "reviewed";
-    if (state.inboxFilter === "reviewed") return s.readingState === "reviewed";
-    return true;
-  });
+function renderHome(root) {
+  setActiveNav("home");
+  const activeSources = state.sources.filter((s) => !s.deletedAt);
+  const activeNotes = state.notes.filter((n) => !n.deletedAt);
 
-  $main.innerHTML = `
-    <div class="page-header">
-      <div>
-        <h1>Inbox (${allInbox.length})</h1>
-        <p class="muted">Links saved for later. File them under a topic when you are ready.</p>
+  if (activeSources.length === 0) {
+    root.innerHTML = `
+      <div class="page-header">
+        <div>
+          <p class="page-eyebrow">First run</p>
+          <h1 class="page-title">Welcome</h1>
+          <p class="page-lead">Your library is empty. Start with one thing you want to find again.</p>
+        </div>
       </div>
-      <button type="button" class="btn btn-primary" id="inbox-save-btn">+ Save link</button>
-    </div>
-
-    <div class="tabs-row" role="tablist" aria-label="Filter inbox">
-      <button type="button" class="tab-btn ${state.inboxFilter === "all" ? "active" : ""}" data-inbox-filter="all">All (${allInbox.length})</button>
-      <button type="button" class="tab-btn ${state.inboxFilter === "unread" ? "active" : ""}" data-inbox-filter="unread">Unread (${allInbox.filter((s) => s.readingState !== "reviewed").length})</button>
-      <button type="button" class="tab-btn ${state.inboxFilter === "reviewed" ? "active" : ""}" data-inbox-filter="reviewed">Reviewed (${allInbox.filter((s) => s.readingState === "reviewed").length})</button>
-    </div>
-
-    ${filtered.length === 0
-      ? `<div class="card">
-          <h2>Inbox is clear</h2>
-          <p class="muted">Save any link without choosing a topic and it will wait for you here.</p>
-        </div>`
-      : filtered.map((s) => renderSourceCard(s, { showFileControl: true })).join("")
-    }
-  `;
-
-  document.getElementById("inbox-save-btn")?.addEventListener("click", () => openSaveModal());
-  document.querySelectorAll("[data-inbox-filter]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.inboxFilter = btn.getAttribute("data-inbox-filter");
-      renderInbox();
+      <div class="card">
+        <div class="row-actions" style="margin-bottom:var(--space-4);">
+          <a href="#/capture" class="btn btn-primary">Save your first link</a>
+            <a href="#/capture?mode=reference&type=pdf" class="btn">Save a PDF</a>
+          <a href="#/library" class="btn">Set up chapters</a>
+          <a href="#/settings" class="btn">Import a backup file</a>
+          <button type="button" class="btn btn-ghost" id="home-load-sample">Load sample library</button>
+        </div>
+        <ol style="margin:0;padding-left:20px;">
+          <li><strong>Save:</strong> Paste a link and choose Save for later, or store a PDF, book page, video timestamp, or image link.</li>
+          <li><strong>Find:</strong> Search a word like "thyroid" to jump back to the exact locator and open the original.</li>
+          <li><strong>Protect:</strong> Everything stays on this device with no cloud sync. Export a backup file in Settings to move between phone and PC.</li>
+        </ol>
+      </div>
+    `;
+    root.querySelector("#home-load-sample")?.addEventListener("click", async () => {
+      await loadSampleLibrary();
+      await refreshState();
+      showToast("Sample library loaded.");
+      renderRoute();
     });
+    return;
+  }
+
+  const recent = [...activeSources].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || "")).slice(0, 5);
+  const latestNote = [...activeNotes].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""))[0] || null;
+  const unreadCount = activeSources.filter((s) => s.status === "inbox" && s.readingState !== "reviewed").length;
+  const conflictCount = state.reviewItems.filter((r) => r.kind === "import_conflict" && r.status === "pending").length;
+
+  root.innerHTML = `
+    <div class="page-header">
+      <div>
+        <p class="page-eyebrow">Today</p>
+        <h1 class="page-title">${getGreeting()}</h1>
+        <p class="page-lead">A quiet place to find what you saved.</p>
+      </div>
+      <div class="row-actions">
+        <a href="#/capture" class="btn btn-primary">Save for later</a>
+        <a href="#/capture?mode=reference" class="btn">Save a passage / reference</a>
+        <a href="#/capture?mode=reference&type=pdf" class="btn">Save a PDF</a>
+      </div>
+    </div>
+
+    <form id="home-search-form" class="search-bar" role="search">
+      <label class="skip-link" for="home-search-input">Search your library</label>
+      <input id="home-search-input" class="input" type="search" placeholder="Search your library, notes, glossary and locators…">
+      <button type="submit" class="btn btn-primary">Search</button>
+    </form>
+
+    <div class="grid-2">
+      <section class="card">
+        <h2 style="margin-top:0;">Waiting for review</h2>
+        <p class="muted">${unreadCount} saved for later · ${conflictCount} import conflict${conflictCount === 1 ? "" : "s"}</p>
+        <a href="#/review" class="btn btn-sm">Open review</a>
+      </section>
+      <section class="card">
+        <h2 style="margin-top:0;">Backup status</h2>
+        <p class="muted">All data stays on this device only. Last backup: ${state.meta.lastFullBackupAt ? formatDateShort(state.meta.lastFullBackupAt) : "not yet"}.</p>
+        <a href="#/settings" class="btn btn-sm">Settings &amp; backup</a>
+      </section>
+    </div>
+
+    ${latestNote ? '<section><h2>Latest personal note</h2>' + renderNoteCard(latestNote) + '</section>' : ""}
+
+    <section>
+      <div class="row-actions" style="justify-content:space-between;margin-bottom:var(--space-3);">
+        <h2 style="margin:0;">Recently saved</h2>
+        <a href="#/library" class="footer-link">Open library →</a>
+      </div>
+      <div class="item-list">${recent.map((s) => renderSourceRow(s)).join("")}</div>
+    </section>
+  `;
+
+  root.querySelector("#home-search-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    searchQuery = (root.querySelector("#home-search-input")?.value || "").trim();
+    location.hash = "#/search";
   });
 }
 
-function renderLibrary() {
-  const sorted = getSortedTopics();
-  const parents = sorted.filter((t) => !t.parentId);
+function renderLibrary(root) {
+  setActiveNav("library");
+  const activeTopics = state.topics.filter((t) => !t.deletedAt).sort((a, b) => (a.order || 99) - (b.order || 99));
+  const activeSources = state.sources.filter((s) => !s.deletedAt);
+  const topLevel = activeTopics.filter((t) => !t.parentId);
 
-  const chaptersHtml = parents
-    .map((p) => {
-      const children = sorted.filter((c) => c.parentId === p.id);
-      const totalCount = getSourcesForTopic(p.id, true).length;
-      const directCount = getSourcesForTopic(p.id, false).length;
-
-      return `
-        <section class="chapter-card" aria-label="${escapeHtml(p.name)}">
-          <div class="chapter-header">
-            <div>
-              <button type="button" class="chapter-title-btn" data-open-topic="${escapeHtml(p.id)}">${escapeHtml(p.name)}</button>
-              <span class="badge" style="margin-left:8px;">${totalCount} ${totalCount === 1 ? "source" : "sources"}</span>
-              ${p.description ? `<div class="muted" style="margin-top:2px;">${escapeHtml(p.description)}</div>` : ""}
-            </div>
-            <div class="actions-row">
-              <button type="button" class="btn btn-sm" data-add-subtopic="${escapeHtml(p.id)}">+ Subtopic</button>
-              <button type="button" class="btn btn-sm" data-rename-topic="${escapeHtml(p.id)}">Rename</button>
-              <button type="button" class="btn btn-sm" data-open-topic="${escapeHtml(p.id)}">Open</button>
-            </div>
-          </div>
-          ${children.length > 0 ? `
-            <ul class="subtopic-list">
-              ${children.map((c) => {
-                const cCount = getSourcesForTopic(c.id, false).length;
-                return `
-                  <li class="subtopic-row">
-                    <div>
-                      <button type="button" class="source-title-btn" data-open-topic="${escapeHtml(c.id)}">↳ ${escapeHtml(c.name)}</button>
-                      <span class="badge" style="margin-left:6px;">${cCount}</span>
-                      ${c.description ? `<div class="muted">${escapeHtml(c.description)}</div>` : ""}
-                    </div>
-                    <div class="actions-row">
-                      <button type="button" class="btn btn-sm" data-rename-topic="${escapeHtml(c.id)}">Rename</button>
-                      <button type="button" class="btn btn-sm" data-open-topic="${escapeHtml(c.id)}">Open</button>
-                    </div>
-                  </li>
-                `;
-              }).join("")}
-            </ul>
-          ` : `<div style="padding:10px 16px;" class="muted">No subtopics yet.</div>`}
-        </section>
-      `;
-    })
-    .join("");
-
-  $main.innerHTML = `
+  root.innerHTML = `
     <div class="page-header">
       <div>
-        <h1>Library (Contents)</h1>
-        <p class="muted">Book-style chapters and subtopics. One source can be filed under multiple topics.</p>
+        <p class="page-eyebrow">Library</p>
+        <h1 class="page-title">Chapters</h1>
+        <p class="page-lead">One canonical source can sit in several topics.</p>
       </div>
-      <div class="actions-row">
-        <button type="button" class="btn btn-primary" id="library-add-chapter-btn">+ New chapter</button>
+      <div class="row-actions">
+        <a href="#/glossary" class="btn btn-sm">Glossary &amp; synonyms</a>
+        <a href="#/relationships" class="btn btn-sm">Relationship list</a>
       </div>
     </div>
-    ${chaptersHtml || `<div class="card"><p class="muted">No topics yet. Add your first chapter above.</p></div>`}
-  `;
 
-  document.getElementById("library-add-chapter-btn")?.addEventListener("click", () => openTopicModal());
+    <div class="item-list">
+      ${topLevel.map((ch, idx) => {
+        const children = activeTopics.filter((t) => t.parentId === ch.id);
+        const chCount = activeSources.filter((s) => (s.topicIds || []).includes(ch.id) || children.some((c) => (s.topicIds || []).includes(c.id))).length;
+        return `
+          <section class="card">
+            <div class="row-actions" style="justify-content:space-between;">
+              <h2 style="margin:0;"><a href="#/topic/${encodeURIComponent(ch.id)}" class="footer-link">${String(idx + 1).padStart(2, "0")} · ${escapeHtml(ch.name)}</a></h2>
+              <span class="badge badge-info">${chCount} source${chCount === 1 ? "" : "s"}</span>
+            </div>
+            ${ch.description ? `<p class="muted" style="margin:6px 0 12px;">${escapeHtml(ch.description)}</p>` : ""}
+            ${children.length > 0 ? `
+              <div class="row-actions">
+                ${children.map((c) => `<a href="#/topic/${encodeURIComponent(c.id)}" class="btn btn-sm">${escapeHtml(c.name)}</a>`).join("")}
+              </div>` : ""}
+          </section>
+        `;
+      }).join("")}
+    </div>
+  `;
 }
 
-function renderTopicDetail() {
-  const topic = getTopicById(state.activeTopicId);
+function renderTopicDetail(root, topicId) {
+  setActiveNav("library");
+  const topic = state.topics.find((t) => t.id === topicId && !t.deletedAt);
   if (!topic) {
-    navigate("library");
+    root.innerHTML = '<div class="card"><h1>Topic not found</h1><a href="#/library" class="btn">Back to Library</a></div>';
     return;
   }
-  const parent = topic.parentId ? getTopicById(topic.parentId) : null;
-  const subtopics = getSortedTopics().filter((t) => t.parentId === topic.id);
-  const sources = getSourcesForTopic(topic.id, subtopics.length > 0);
-  const topicNotes = state.notes
-    .filter((n) => n.topicId === topic.id && !n.sourceId)
-    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  const sources = state.sources.filter((s) => !s.deletedAt && (s.topicIds || []).includes(topicId));
+  const notes = state.notes.filter((n) => !n.deletedAt && (n.topicId === topicId || sources.some((s) => s.id === n.sourceId)));
 
-  $main.innerHTML = `
-    <div class="breadcrumb">
-      <button type="button" data-nav="library">Library</button>
-      ${parent ? `<span>/</span><button type="button" data-open-topic="${escapeHtml(parent.id)}">${escapeHtml(parent.name)}</button>` : ""}
-      <span>/</span>
-      <span>${escapeHtml(topic.name)}</span>
-    </div>
-
+  root.innerHTML = `
     <div class="page-header">
       <div>
-        <h1>${escapeHtml(topic.name)}</h1>
-        ${topic.description ? `<p class="muted">${escapeHtml(topic.description)}</p>` : ""}
+        <p class="page-eyebrow"><a href="#/library" class="footer-link">Library</a> › Topic detail</p>
+        <h1 class="page-title">${escapeHtml(topic.name)}</h1>
+        ${topic.description ? `<p class="page-lead">${escapeHtml(topic.description)}</p>` : ""}
       </div>
-      <div class="actions-row">
-        <button type="button" class="btn btn-primary" id="topic-save-link-btn">+ Save link here</button>
-        <button type="button" class="btn" data-rename-topic="${escapeHtml(topic.id)}">Rename</button>
-        <button type="button" class="btn" data-delete-topic="${escapeHtml(topic.id)}">Delete topic</button>
+      <div class="row-actions">
+        <a href="#/capture?topic=${encodeURIComponent(topic.id)}" class="btn btn-primary">Add source here</a>
+        <a href="#/study?topic=${encodeURIComponent(topic.id)}" class="btn">Study this topic</a>
+        <button type="button" class="btn btn-sm" id="topic-export-md">Export Markdown</button>
       </div>
     </div>
 
-    ${subtopics.length > 0 ? `
-      <div class="card card-subtle">
-        <h3>Subtopics</h3>
-        <div class="badges-row" style="margin-top:6px;">
-          ${subtopics.map((c) => `<button type="button" class="badge badge-topic" data-open-topic="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${getSourcesForTopic(c.id, false).length})</button>`).join("")}
-        </div>
-      </div>
-    ` : ""}
-
-    <section aria-label="Saved sources">
-      <h2>Saved sources (${sources.length})</h2>
-      ${sources.length === 0
-        ? `<div class="card"><p class="muted">No sources filed under this topic yet.</p></div>`
-        : sources.map((s) => renderSourceCard(s)).join("")
-      }
-    </section>
-
-    <section aria-label="Topic notes" style="margin-top:20px;">
-      <h2>Your notes on ${escapeHtml(topic.name)} (Hari's own)</h2>
-      <div class="privacy-banner">
-        Privacy reminder: Do not enter any patient data (no names, DOBs, Medicare numbers, or identifiable details).
-      </div>
-      ${topicNotes.map((n) => renderNoteCard(n)).join("")}
-      <div class="card">
-        <form id="topic-note-form">
+    <div class="grid-topic">
+      <section>
+        <h2 style="margin-top:0;">Published guidance (${sources.length})</h2>
+        <p class="field-hint" style="margin-bottom:var(--space-3);">Read the guidance in the original; this page points you to the exact locator.</p>
+        ${sources.length > 0 ? '<div class="item-list">' + sources.map((s) => renderSourceRow(s)).join("") + '</div>' : '<div class="card"><p class="muted">No sources filed under this topic yet.</p></div>'}
+      </section>
+      <aside aria-label="Personal margin notes">
+        <h2 style="margin-top:0;">Personal notes</h2>
+        ${notes.length > 0 ? notes.map((n) => renderNoteCard(n)).join("") : '<div class="card card-note"><p style="margin:0;">No personal notes on this topic yet.</p></div>'}
+        <form id="topic-note-form" class="card card-note">
           <div class="field">
-            <label for="topic-note-text">Add a personal note or clinical pearl for this topic</label>
-            <textarea id="topic-note-text" class="textarea" placeholder="Write your own summary or clinical pearl…" required></textarea>
+            <label for="topic-note-text">Add personal note (never enter patient details)</label>
+            <textarea id="topic-note-text" class="textarea" placeholder="Your own reminder or clinical pearl…"></textarea>
           </div>
-          <div class="actions-row">
-            <select id="topic-note-kind" class="select" style="width:auto;">
-              <option value="note">Your note</option>
-              <option value="pearl">Clinical pearl</option>
+          <div class="field">
+            <label for="topic-note-kind">Label</label>
+            <select id="topic-note-kind" class="select">
+              <option value="note">Personal note</option>
+              <option value="pearl">Personal pearl</option>
             </select>
-            <button type="submit" class="btn btn-primary">Save note</button>
           </div>
+          <div id="topic-note-warn" class="card card-warn" role="alert" hidden></div>
+          <button type="submit" class="btn btn-primary btn-sm">Save personal note</button>
         </form>
-      </div>
-    </section>
+      </aside>
+    </div>
   `;
 
-  document.getElementById("topic-save-link-btn")?.addEventListener("click", () => {
-    openSaveModal({ topicId: topic.id });
+  const ta = root.querySelector("#topic-note-text");
+  const warn = root.querySelector("#topic-note-warn");
+  ta?.addEventListener("input", () => {
+    const msg = detectPatientDataWarning(ta.value);
+    if (msg) { warn.textContent = msg; warn.hidden = false; } else { warn.hidden = true; }
   });
 
-  document.getElementById("topic-note-form")?.addEventListener("submit", async (e) => {
+  root.querySelector("#topic-export-md")?.addEventListener("click", () => {
+    const md = buildLibraryMarkdown(state, topic.id);
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "the-neuron-" + topic.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + ".md";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    showToast("Topic exported as Markdown.");
+  });
+
+  root.querySelector("#topic-note-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const text = document.getElementById("topic-note-text").value.trim();
-    const kind = document.getElementById("topic-note-kind").value;
+    const text = (ta?.value || "").trim();
     if (!text) return;
-    await saveNote({ topicId: topic.id, sourceId: null, kind, text });
-    showToast("Note saved.");
-    await refreshData();
+    const kind = root.querySelector("#topic-note-kind")?.value || "note";
+    await saveNote({ topicId: topic.id, kind, text });
+    await refreshState();
+    showToast("Personal note saved.");
+    renderRoute();
   });
 }
 
-function renderNoteCard(note, { highlightQuery = "", showParent = false } = {}) {
-  const textHtml = highlightQuery ? highlightMatches(note.text, highlightQuery) : escapeHtml(note.text);
-  const label = note.kind === "pearl" ? "Clinical pearl — Hari's own" : "Your note — Hari's own";
-  let parentHtml = "";
-  if (showParent) {
-    const src = note.sourceId ? getSourceById(note.sourceId) : null;
-    const top = note.topicId ? getTopicById(note.topicId) : null;
-    if (src) {
-      parentHtml = `<button type="button" class="text-btn" data-open-source="${escapeHtml(src.id)}">Source: ${escapeHtml(src.title)}</button>`;
-    } else if (top) {
-      parentHtml = `<button type="button" class="text-btn" data-open-topic="${escapeHtml(top.id)}">Topic: ${escapeHtml(top.name)}</button>`;
+function renderSourceDetail(root, sourceId) {
+  setActiveNav("library");
+  const s = state.sources.find((x) => x.id === sourceId);
+  if (!s) {
+    root.innerHTML = '<div class="card"><h1>Source not found</h1><a href="#/library" class="btn">Back to Library</a></div>';
+    return;
+  }
+  const linkedTopics = state.topics.filter((t) => !t.deletedAt && (s.topicIds || []).includes(t.id));
+  const notes = state.notes.filter((n) => !n.deletedAt && n.sourceId === s.id);
+  const att = s.attachmentId ? state.attachments.find((a) => a.id === s.attachmentId) : null;
+
+  root.innerHTML = `
+    <div class="page-header">
+      <div>
+        <p class="page-eyebrow">Source detail · ${escapeHtml(s.type.toUpperCase())}</p>
+        <h1 class="page-title">${escapeHtml(s.title)}</h1>
+      </div>
+      <div class="row-actions">
+        ${s.type === "pdf" && s.attachmentId ? `<button type="button" class="btn btn-primary" data-open-pdf="${escapeHtml(s.attachmentId)}">Open PDF</button>` : ""}
+        ${s.url ? `<a href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">Open original ↗</a>` : ""}
+        <button type="button" class="btn btn-danger" id="src-trash-btn">Move to Trash</button>
+      </div>
+    </div>
+
+    <div class="grid-topic">
+      <section class="card">
+        <h2 style="margin-top:0;">Metadata &amp; locators</h2>
+        <p><strong>Publisher:</strong> ${escapeHtml(s.publisher || "unknown")}</p>
+        <p><strong>Jurisdiction:</strong> ${escapeHtml(s.jurisdiction || "unknown")}</p>
+        <p><strong>Publication date:</strong> ${escapeHtml(s.publicationDate || "unknown")} · <strong>Updated:</strong> ${escapeHtml(s.updatedDate || "unknown")}</p>
+        <p><strong>Access status:</strong> ${escapeHtml(s.accessStatus || "unknown")}</p>
+        ${s.book ? `<p><strong>Book:</strong> ${escapeHtml([s.book.author, s.book.edition, s.book.chapter, s.book.page].filter(Boolean).join(" · "))}</p>` : ""}
+        ${s.type === "pdf" ? `<p><strong>Local PDF:</strong> ${att ? escapeHtml(att.fileName + " (" + formatBytes(att.size) + ")") : "File not on this device — re-attach in Settings"}</p>` : ""}
+        ${s.type === "image" ? `<div class="image-placeholder"><span>[Image link]</span><span>${escapeHtml(s.image?.description || "External link only — remote images are never loaded.")}</span></div>` : ""}
+        ${s.excerpt?.text ? `<blockquote class="card card-alt" style="margin:12px 0;"><strong>Permitted excerpt:</strong> ${escapeHtml(s.excerpt.text)}</blockquote>` : ""}
+        <p><strong>Locators:</strong> ${(s.locators || []).length > 0 ? s.locators.map((l) => '<span class="locator-pill">' + escapeHtml(l.value) + '</span>').join(" ") : "None recorded"}</p>
+        <p><strong>Topics:</strong> ${linkedTopics.length > 0 ? linkedTopics.map((t) => '<a href="#/topic/' + encodeURIComponent(t.id) + '" class="btn btn-sm">' + escapeHtml(t.name) + '</a>').join(" ") : "Saved for later (no topic yet)"}</p>
+        ${(s.tags || []).length > 0 ? '<p><strong>Tags:</strong> ' + s.tags.map((t) => '<span class="badge badge-info">' + escapeHtml(t) + '</span>').join(" ") + '</p>' : ""}
+      </section>
+      <aside>
+        <h2 style="margin-top:0;">Personal notes</h2>
+        ${notes.length > 0 ? notes.map((n) => renderNoteCard(n)).join("") : '<div class="card card-note"><p style="margin:0;">No personal notes on this source yet.</p></div>'}
+      </aside>
+    </div>
+  `;
+
+  root.querySelector("#src-trash-btn")?.addEventListener("click", async () => {
+    await moveToTrash("sources", s.id);
+    await refreshState();
+    showToast("Moved to Trash.");
+    location.hash = "#/review";
+  });
+}
+
+function renderSearch(root) {
+  setActiveNav("search");
+  const activeTopics = state.topics.filter((t) => !t.deletedAt);
+  const res = runSearch(searchQuery, state, searchFilters);
+
+  root.innerHTML = `
+    <div class="page-header">
+      <div>
+        <p class="page-eyebrow">Search</p>
+        <h1 class="page-title">Search your library</h1>
+      </div>
+    </div>
+
+    <form id="search-form" class="search-bar" role="search">
+      <label class="skip-link" for="search-input">Search query</label>
+      <input id="search-input" class="input" type="search" value="${escapeHtml(searchQuery)}" placeholder="Search titles, locators, glossary, notes…">
+      <button type="submit" class="btn btn-primary">Search</button>
+    </form>
+
+    <div class="filter-bar" role="region" aria-label="Search filters">
+      <select id="f-status" class="select" aria-label="Status filter">
+        <option value="approved" ${searchFilters.status === "approved" ? "selected" : ""}>Approved only</option>
+        <option value="saved_for_later" ${searchFilters.status === "saved_for_later" ? "selected" : ""}>Saved for later</option>
+        <option value="out_of_date" ${searchFilters.status === "out_of_date" ? "selected" : ""}>Out of date</option>
+        <option value="trashed" ${searchFilters.status === "trashed" ? "selected" : ""}>Trashed</option>
+        <option value="all" ${searchFilters.status === "all" ? "selected" : ""}>All statuses</option>
+      </select>
+      <select id="f-topic" class="select" aria-label="Topic filter">
+        <option value="">All topics</option>
+        ${activeTopics.map((t) => `<option value="${escapeHtml(t.id)}" ${searchFilters.topicId === t.id ? "selected" : ""}>${escapeHtml(t.name)}</option>`).join("")}
+      </select>
+      <select id="f-type" class="select" aria-label="Source type filter">
+        <option value="">All types</option>
+        ${["link", "pdf", "book", "video", "image", "note"].map((k) => `<option value="${k}" ${searchFilters.type === k ? "selected" : ""}>${k.toUpperCase()}</option>`).join("")}
+      </select>
+      <select id="f-date" class="select" aria-label="Date filter">
+        <option value="">Any date</option>
+        <option value="unknown" ${searchFilters.date === "unknown" ? "selected" : ""}>Date unknown</option>
+      </select>
+      <select id="f-read" class="select" aria-label="Saved or read filter">
+        <option value="">All read states</option>
+        <option value="unread" ${searchFilters.readingState === "unread" ? "selected" : ""}>Unread</option>
+        <option value="saved" ${searchFilters.readingState === "saved" ? "selected" : ""}>Saved</option>
+        <option value="reviewed" ${searchFilters.readingState === "reviewed" ? "selected" : ""}>Reviewed</option>
+      </select>
+      <button type="button" class="btn btn-sm" id="f-reset">Reset</button>
+    </div>
+
+    <p class="muted">
+      ${res.total} result${res.total === 1 ? "" : "s"}
+      ${res.expandedTerms.length > 0 ? " · includes synonyms: " + escapeHtml(res.expandedTerms.slice(0, 5).join(", ")) : ""}
+    </p>
+
+    ${res.total === 0 ? '<div class="card"><p style="margin:0;">No matches for your current search and filters. Try clearing filters or searching another term.</p></div>' : ""}
+
+    ${res.topics.length > 0 ? '<h2>Topics</h2><div class="row-actions" style="margin-bottom:var(--space-4);">' + res.topics.map((t) => '<a href="#/topic/' + encodeURIComponent(t.id) + '" class="btn btn-sm">' + highlightMatches(t.name, searchQuery) + '</a>').join("") + '</div>' : ""}
+    ${res.sources.length > 0 ? '<h2>Sources</h2><div class="item-list" style="margin-bottom:var(--space-4);">' + res.sources.map((s) => renderSourceRow(s, searchQuery)).join("") + '</div>' : ""}
+    ${res.notes.length > 0 ? '<h2>Personal notes</h2><div class="item-list" style="margin-bottom:var(--space-4);">' + res.notes.map((n) => renderNoteCard(n, searchQuery)).join("") + '</div>' : ""}
+    ${res.glossary.length > 0 ? '<h2>Glossary</h2><div class="item-list">' + res.glossary.map((g) => '<div class="card"><strong>' + highlightMatches(g.term, searchQuery) + (g.abbreviation ? ' (' + escapeHtml(g.abbreviation) + ')' : '') + '</strong><p class="muted" style="margin:4px 0 0;">' + escapeHtml(g.definition) + '</p></div>').join("") + '</div>' : ""}
+  `;
+
+  root.querySelector("#search-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    searchQuery = (root.querySelector("#search-input")?.value || "").trim();
+    renderSearch(root);
+  });
+  for (const [id, key] of [["f-status", "status"], ["f-topic", "topicId"], ["f-type", "type"], ["f-date", "date"], ["f-read", "readingState"]]) {
+    root.querySelector("#" + id)?.addEventListener("change", (e) => {
+      searchQuery = (root.querySelector("#search-input")?.value || "").trim();
+      searchFilters[key] = e.target.value;
+      renderSearch(root);
+    });
+  }
+  // Reset clears filters while keeping search text (A behaviour)
+  root.querySelector("#f-reset")?.addEventListener("click", () => {
+    searchQuery = (root.querySelector("#search-input")?.value || "").trim();
+    searchFilters = { status: "approved", topicId: "", type: "", date: "", readingState: "" };
+    renderSearch(root);
+  });
+}
+
+function renderAsk(root) {
+  setActiveNav("ask");
+  const res = searchQuery ? runSearch(searchQuery, state, { status: "approved" }) : null;
+
+  root.innerHTML = `
+    <div class="page-header">
+      <div>
+        <p class="page-eyebrow">Ask</p>
+        <h1 class="page-title">Ask your library</h1>
+        <p class="page-lead">Lists matching approved sources and personal notes from this device. No answers are generated; open the original source to check guidance.</p>
+      </div>
+    </div>
+
+    <form id="ask-form" class="search-bar">
+      <label class="skip-link" for="ask-input">Ask a question</label>
+      <input id="ask-input" class="input" type="search" value="${escapeHtml(searchQuery)}" placeholder="e.g. What did I save about thyroid investigation?">
+      <button type="submit" class="btn btn-primary">Find sources</button>
+    </form>
+
+    <div class="grid-topic">
+      <section>
+        ${!res ? '<div class="card"><p class="muted" style="margin:0;">Enter a question or topic to list matching approved sources and notes from your library.</p></div>' :
+          res.sources.length === 0 && res.notes.length === 0
+            ? '<div class="card"><p style="margin:0;">Nothing in your library matches. This does not mean no guidance exists — try other words or browse the library.</p></div>'
+            : '<div class="item-list">' + res.sources.map((s) => renderSourceRow(s, searchQuery)).join("") + res.notes.map((n) => renderNoteCard(n, searchQuery)).join("") + '</div>'
+        }
+      </section>
+      <aside class="card card-alt" aria-label="Supporting sources panel">
+        <h2 style="margin-top:0;">Matching sources</h2>
+        ${res && res.sources.length > 0
+          ? '<ul style="padding-left:18px;margin:0;">' + res.sources.map((s) => '<li style="margin-bottom:8px;"><a href="#/source/' + encodeURIComponent(s.id) + '" class="footer-link">' + escapeHtml(s.title) + '</a></li>').join("") + '</ul>'
+          : '<p class="muted" style="margin:0;">Matching approved sources will appear here with direct links.</p>'}
+      </aside>
+    </div>
+  `;
+
+  root.querySelector("#ask-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    searchQuery = (root.querySelector("#ask-input")?.value || "").trim();
+    renderAsk(root);
+  });
+}
+
+function renderReview(root) {
+  setActiveNav("review");
+  const savedForLater = state.sources.filter((s) => !s.deletedAt && s.status === "inbox");
+  const conflicts = state.reviewItems.filter((r) => r.kind === "import_conflict" && r.status === "pending");
+  const trashedSources = state.sources.filter((s) => Boolean(s.deletedAt));
+  const trashedNotes = state.notes.filter((n) => Boolean(n.deletedAt));
+
+  let bodyHtml = "";
+  if (reviewTab === "saved") {
+    bodyHtml = savedForLater.length === 0
+      ? '<div class="card"><p class="muted" style="margin:0;">Nothing in Saved for later.</p></div>'
+      : '<div class="item-list">' + savedForLater.map((s) => renderSourceRow(s)).join("") + '</div>';
+  } else if (reviewTab === "conflicts") {
+    bodyHtml = conflicts.length === 0
+      ? '<div class="card"><p class="muted" style="margin:0;">No import conflicts to resolve.</p></div>'
+      : conflicts.map((c) => `
+          <div class="card">
+            <p class="page-eyebrow">Import conflict · ${escapeHtml(c.targetType)}</p>
+            <p class="muted">${escapeHtml(c.provenance || "")}</p>
+            <div class="grid-2">
+              <div class="card card-alt"><strong>This device</strong><pre style="white-space:pre-wrap;font-size:13px;">${escapeHtml(JSON.stringify(c.proposal?.local?.title || c.proposal?.local?.text || c.proposal?.local?.name || c.targetId, null, 2))}</pre></div>
+              <div class="card card-alt"><strong>Backup version</strong><pre style="white-space:pre-wrap;font-size:13px;">${escapeHtml(JSON.stringify(c.proposal?.incoming?.title || c.proposal?.incoming?.text || c.proposal?.incoming?.name || c.targetId, null, 2))}</pre></div>
+            </div>
+            <div class="row-actions">
+              <button type="button" class="btn btn-sm btn-primary" data-resolve-conflict="${escapeHtml(c.id)}" data-choice="local">Keep this device</button>
+              <button type="button" class="btn btn-sm" data-resolve-conflict="${escapeHtml(c.id)}" data-choice="incoming">Use backup version</button>
+            </div>
+          </div>`).join("");
+  } else if (reviewTab === "trash") {
+    const allTrash = [
+      ...trashedSources.map((s) => ({ store: "sources", id: s.id, label: "Source: " + s.title })),
+      ...trashedNotes.map((n) => ({ store: "notes", id: n.id, label: "Personal note: " + n.text.slice(0, 80) }))
+    ];
+    bodyHtml = allTrash.length === 0
+      ? '<div class="card"><p class="muted" style="margin:0;">Trash is empty.</p></div>'
+      : '<div class="card card-warn"><p style="margin:0;">Permanent delete cannot be undone. Deleted IDs are recorded so older backups do not restore them.</p></div>' +
+        allTrash.map((item) => `
+          <div class="card row-actions" style="justify-content:space-between;">
+            <span>${escapeHtml(item.label)}</span>
+            <span class="row-actions">
+              <button type="button" class="btn btn-sm" data-trash-restore="${escapeHtml(item.store)}::${escapeHtml(item.id)}">Restore</button>
+              <button type="button" class="btn btn-sm btn-danger" data-trash-purge="${escapeHtml(item.store)}::${escapeHtml(item.id)}">Delete permanently</button>
+            </span>
+          </div>`).join("");
+  }
+
+  root.innerHTML = `
+    <div class="page-header">
+      <div>
+        <p class="page-eyebrow">Review</p>
+        <h1 class="page-title">Waiting for you</h1>
+        <p class="page-lead">Nothing changes in your library until you approve it.</p>
+      </div>
+    </div>
+    <div class="tabs">
+      <button type="button" class="tab-btn ${reviewTab === "saved" ? "active" : ""}" data-rtab="saved">Saved for later (${savedForLater.length})</button>
+      <button type="button" class="tab-btn ${reviewTab === "conflicts" ? "active" : ""}" data-rtab="conflicts">Import conflicts (${conflicts.length})</button>
+      <button type="button" class="tab-btn ${reviewTab === "trash" ? "active" : ""}" data-rtab="trash">Trash (${trashedSources.length + trashedNotes.length})</button>
+    </div>
+    ${bodyHtml}
+  `;
+
+  root.querySelectorAll("[data-rtab]").forEach((b) => b.addEventListener("click", () => {
+    reviewTab = b.getAttribute("data-rtab");
+    renderReview(root);
+  }));
+  root.querySelectorAll("[data-resolve-conflict]").forEach((b) => b.addEventListener("click", async () => {
+    const cid = b.getAttribute("data-resolve-conflict");
+    const choice = b.getAttribute("data-choice");
+    const item = state.reviewItems.find((r) => r.id === cid);
+    if (!item) return;
+    if (choice === "incoming" && item.targetType === "sources" && item.proposal?.incoming) {
+      await saveSource(item.proposal.incoming);
+    } else if (choice === "incoming" && item.targetType === "notes" && item.proposal?.incoming) {
+      await saveNote(item.proposal.incoming);
     }
-  }
-  return `
-    <article class="note-card" data-note-id="${escapeHtml(note.id)}">
-      <div class="note-meta">
-        <span><strong>${escapeHtml(label)}</strong> &middot; Updated ${escapeHtml(formatDate(note.updatedAt))}</span>
-        <div class="actions-row">
-          ${parentHtml}
-          <button type="button" class="text-btn" data-edit-note="${escapeHtml(note.id)}">Edit</button>
-          <button type="button" class="text-btn" data-delete-note="${escapeHtml(note.id)}">Delete</button>
-        </div>
-      </div>
-      <p class="note-text">${textHtml}</p>
-    </article>
-  `;
+    await saveReviewItem({ ...item, status: "resolved", decisionNote: choice, decidedAt: new Date().toISOString() });
+    await appendReviewLog({ reviewItemId: cid, action: "resolve_conflict_" + choice });
+    await refreshState();
+    showToast("Conflict resolved.");
+    renderReview(root);
+  }));
+  root.querySelectorAll("[data-trash-restore]").forEach((b) => b.addEventListener("click", async () => {
+    const [store, id] = b.getAttribute("data-trash-restore").split("::");
+    await restoreFromTrash(store, id);
+    await refreshState();
+    showToast("Restored from Trash.");
+    renderReview(root);
+  }));
+  root.querySelectorAll("[data-trash-purge]").forEach((b) => b.addEventListener("click", async () => {
+    const [store, id] = b.getAttribute("data-trash-purge").split("::");
+    await purgeFromTrash(store, id);
+    await refreshState();
+    showToast("Deleted permanently.");
+    renderReview(root);
+  }));
 }
 
-function renderSourceDetail() {
-  const source = getSourceById(state.activeSourceId);
-  if (!source) {
-    navigate("home");
-    return;
-  }
-  const sourceNotes = state.notes
-    .filter((n) => n.sourceId === source.id)
-    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
-  const sortedTopics = getHierarchicalTopics();
+async function renderSettings(root) {
+  setActiveNav("settings");
+  const storage = await getStorageStatus();
+  const bookmarkletHref = buildBookmarkletHref(window.location.origin + window.location.pathname);
+  const textSize = state.meta.settings?.textSize || "default";
 
-  $main.innerHTML = `
-    <div class="breadcrumb">
-      <button type="button" id="source-back-btn">← Back</button>
-      <span>/</span>
-      <span>Source details</span>
-    </div>
-
-    <div class="card">
-      <div class="page-header" style="margin-bottom:10px;">
-        <div>
-          <h1>${escapeHtml(source.title)}</h1>
-          <div class="source-url">${escapeHtml(source.url)}</div>
-        </div>
-        <div class="actions-row">
-          <a href="${escapeHtml(source.url)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary" data-mark-opened="${escapeHtml(source.id)}">Open original ↗</a>
-          <button type="button" class="btn" id="edit-source-meta-btn">Edit details</button>
-        </div>
-      </div>
-
-      <div class="badges-row" style="margin-bottom:10px;">
-        <span class="badge">Publisher: ${escapeHtml(source.publisher || "Unknown")}</span>
-        <span class="badge">Jurisdiction: ${escapeHtml(source.jurisdiction || "AU")}</span>
-        <span class="badge">Published: ${escapeHtml(source.publicationDate || "unknown")}</span>
-        <span class="badge ${source.accessStatus === "public" ? "" : "badge-warning"}">${escapeHtml(accessLabel(source.accessStatus))}</span>
-        <span class="badge ${source.readingState === "reviewed" ? "badge-success" : ""}">${source.readingState === "reviewed" ? "Reviewed" : "Unread"}</span>
-      </div>
-
-      ${source.accessStatus === "login_required" || source.accessStatus === "subscription"
-        ? `<p class="muted">This source requires your own login or subscription. Clicking "Open original" opens the website normally in a new tab.</p>`
-        : ""
-      }
-
-      <div class="actions-row">
-        <button type="button" class="btn btn-sm" data-toggle-read="${escapeHtml(source.id)}">${source.readingState === "reviewed" ? "Mark unread" : "Mark reviewed"}</button>
-        <button type="button" class="btn btn-sm" id="delete-source-btn">Delete source</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Filed under topics</h2>
-      <p class="muted">Tick one or more topics. Unticking all topics returns this link to your Inbox.</p>
-      <div class="checkbox-grid" id="source-topics-grid">
-        ${sortedTopics.map((t) => {
-          const checked = (source.topicIds || []).includes(t.id);
-          const prefix = t.parentId ? "↳ " : "";
-          return `
-            <label class="checkbox-item">
-              <input type="checkbox" value="${escapeHtml(t.id)}" ${checked ? "checked" : ""}>
-              <span>${escapeHtml(prefix + t.name)}</span>
-            </label>
-          `;
-        }).join("")}
-      </div>
-    </div>
-
-    <section aria-label="Personal notes on this source">
-      <h2>Your notes (Hari's own)</h2>
-      <div class="privacy-banner">
-        Privacy reminder: Do not enter any patient data (no names, DOBs, Medicare numbers, or identifiable details).
-      </div>
-
-      ${sourceNotes.length === 0
-        ? `<p class="muted">No personal notes on this source yet.</p>`
-        : sourceNotes.map((n) => renderNoteCard(n)).join("")
-      }
-
-      <div class="card">
-        <form id="source-note-form">
-          <div class="field">
-            <label for="source-note-text">Add your own note or clinical pearl</label>
-            <textarea id="source-note-text" class="textarea" placeholder="Write your key takeaway or reminder for this source…" required></textarea>
-          </div>
-          <div class="actions-row">
-            <select id="source-note-kind" class="select" style="width:auto;">
-              <option value="note">Your note</option>
-              <option value="pearl">Clinical pearl</option>
-            </select>
-            <button type="submit" class="btn btn-primary">Add note</button>
-          </div>
-        </form>
-      </div>
-    </section>
-  `;
-
-  document.getElementById("source-back-btn")?.addEventListener("click", () => {
-    navigate(state.previousView === "source" ? "home" : state.previousView);
-  });
-
-  document.getElementById("edit-source-meta-btn")?.addEventListener("click", () => {
-    openEditSourceModal(source);
-  });
-
-  document.getElementById("delete-source-btn")?.addEventListener("click", () => {
-    openConfirmModal({
-      title: "Delete this source?",
-      message: `This will remove "${source.title}" and its personal notes from this device.`,
-      confirmLabel: "Delete source",
-      danger: true,
-      onConfirm: async () => {
-        await deleteSource(source.id);
-        showToast("Source deleted.");
-        navigate("home");
-        await refreshData();
-      }
-    });
-  });
-
-  document.getElementById("source-topics-grid")?.addEventListener("change", async () => {
-    const checked = Array.from(
-      document.querySelectorAll("#source-topics-grid input[type='checkbox']:checked")
-    ).map((el) => el.value);
-    await saveSource({ ...source, topicIds: checked });
-    showToast(checked.length > 0 ? "Updated topics." : "Moved back to Inbox.");
-    await refreshData();
-  });
-
-  document.getElementById("source-note-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const text = document.getElementById("source-note-text").value.trim();
-    const kind = document.getElementById("source-note-kind").value;
-    if (!text) return;
-    await saveNote({
-      sourceId: source.id,
-      topicId: (source.topicIds && source.topicIds[0]) || null,
-      kind,
-      text
-    });
-    showToast("Note added.");
-    await refreshData();
-  });
-}
-
-function renderSearchResults() {
-  const t0 = performance.now();
-  const res = runSearch(state.searchQuery, state);
-  const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
-
-  $main.innerHTML = `
+  root.innerHTML = `
     <div class="page-header">
       <div>
-        <h1>Search results for “${escapeHtml(res.query)}”</h1>
-        <p class="muted">${res.total} ${res.total === 1 ? "match" : "matches"} found locally in ${elapsedMs} ms.</p>
+        <p class="page-eyebrow">Settings</p>
+        <h1 class="page-title">Settings &amp; backup</h1>
+        <p class="page-lead">Your library lives on this device only. Keep a backup file to protect it or move it between phone and PC.</p>
       </div>
     </div>
 
-    ${res.total === 0 ? `
-      <div class="card">
-        <h2>No matches found</h2>
-        <p class="muted">Try fewer or broader keywords. Search checks topic names, source titles, URLs, and your notes.</p>
-      </div>
-    ` : ""}
+    <div class="card">
+      <h2 style="margin-top:0;">Storage &amp; PDF limits</h2>
+      <p><strong>Location:</strong> This device only (IndexedDB). No cloud sync.</p>
+      <p><strong>PDFs stored:</strong> ${storage.pdfCount} file${storage.pdfCount === 1 ? "" : "s"} (${formatBytes(storage.totalPdfBytes)}) · Per-file limit: 100 MB · Total warning: 1 GB.</p>
+      ${storage.estimateAvailable ? `<p><strong>Browser storage estimate:</strong> ${formatBytes(storage.usage)} used of ${formatBytes(storage.quota)} (${formatBytes(storage.remaining)} remaining)</p>` : ""}
+      ${storage.overTotalWarn ? '<div class="card card-warn">Total stored PDFs exceed 1 GB. Consider using Library-only backups and copying PDFs separately.</div>' : ""}
+      <p class="field-hint">Never enter patient details. The Neuron is for reference and study only.</p>
+    </div>
 
-    ${res.topics.length > 0 ? `
-      <section aria-label="Matching topics" style="margin-bottom:18px;">
-        <h2>Topics (${res.topics.length})</h2>
-        <div class="badges-row">
-          ${res.topics.map((t) => `<button type="button" class="badge badge-topic" style="padding:6px 12px;font-size:0.9rem;" data-open-topic="${escapeHtml(t.id)}">${highlightMatches(t.name, res.query)}</button>`).join("")}
+    <div class="card">
+      <h2 style="margin-top:0;">Export backup (plain JSON, not encrypted)</h2>
+      <p class="field-hint" style="margin-bottom:var(--space-3);">Both files are plain JSON and are not encrypted. Keep them in a private folder you control.</p>
+      <div class="grid-2">
+        <div class="card card-alt">
+          <h3 style="margin-top:0;">Full backup (includes PDFs)</h3>
+          <p class="muted">Complete library, notes, locators, study history and local PDF files.</p>
+          <button type="button" class="btn btn-primary" id="export-full-btn">Export full backup</button>
         </div>
-      </section>
-    ` : ""}
-
-    ${res.sources.length > 0 ? `
-      <section aria-label="Matching sources" style="margin-bottom:18px;">
-        <h2>Sources (${res.sources.length})</h2>
-        ${res.sources.map((entry) => renderSourceCard(entry.item, { highlightQuery: res.query })).join("")}
-      </section>
-    ` : ""}
-
-    ${res.notes.length > 0 ? `
-      <section aria-label="Matching notes">
-        <h2>Your notes (${res.notes.length})</h2>
-        ${res.notes.map((n) => renderNoteCard(n, { highlightQuery: res.query, showParent: true })).join("")}
-      </section>
-    ` : ""}
-  `;
-}
-
-function renderBackup() {
-  const lastBackup = state.meta.lastBackupAt ? formatDate(state.meta.lastBackupAt) : "Not backed up yet";
-  const appUrl = window.location.origin + window.location.pathname;
-  const bookmarkletHref =
-    "javascript:(function(){window.open(" +
-    JSON.stringify(appUrl) +
-    "+'?url='+encodeURIComponent(location.href)+'&title='+encodeURIComponent(document.title),'_blank');})();";
-
-  $main.innerHTML = `
-    <div class="page-header">
-      <div>
-        <h1>Backup &amp; Data</h1>
-        <p class="muted">Export or restore your entire library in a single JSON file.</p>
-      </div>
-    </div>
-
-    <div class="info-banner">
-      <strong>This device only:</strong> Your links, topics, and notes are stored in this browser's local database (IndexedDB). They do not sync automatically between your phone and computer. To move or back up your library, export a backup file and import it on your other device.
-    </div>
-
-    <div class="card">
-      <h2>Library status</h2>
-      <p><strong>Topics:</strong> ${state.topics.length} &nbsp;&middot;&nbsp; <strong>Sources:</strong> ${state.sources.length} &nbsp;&middot;&nbsp; <strong>Notes:</strong> ${state.notes.length}</p>
-      <p class="muted">Last backup exported: <strong>${escapeHtml(lastBackup)}</strong></p>
-      <p class="muted">AI features: <strong>Off</strong> (zero external or paid calls; all search and filing run locally).</p>
-
-      <div class="actions-row" style="margin-top:12px;">
-        <button type="button" class="btn btn-primary" id="export-backup-btn">Export backup (.json)</button>
-        <label class="btn" for="import-backup-input" style="cursor:pointer;">
-          Import backup (.json)
-          <input id="import-backup-input" type="file" accept="application/json,.json" class="sr-only">
-        </label>
-      </div>
-      <div id="import-error" class="form-error hidden" role="alert"></div>
-    </div>
-
-    <div class="card">
-      <h2>Sample data &amp; reset</h2>
-      <p class="muted">Use sample data for testing and demos. Sample items use public Australian GP guideline homepages only (no patient data, no invented citations).</p>
-      <div class="actions-row">
-        <button type="button" class="btn" id="backup-load-sample-btn">Load sample library</button>
-        <button type="button" class="btn btn-danger" id="backup-clear-all-btn">Clear all data</button>
+        <div class="card card-alt">
+          <h3 style="margin-top:0;">Library-only backup (no PDFs)</h3>
+          <p class="muted">Small file without PDF bytes (incomplete for PDFs — lists file hashes to re-attach).</p>
+          <button type="button" class="btn" id="export-lib-btn">Export library-only backup</button>
+        </div>
       </div>
     </div>
 
     <div class="card">
-      <h2>Quick-save setup (Android &amp; Desktop)</h2>
-      <h3>Android phone (Share menu)</h3>
-      <p class="muted">Open this app in Chrome on Android and tap <strong>Menu ⋮ → Add to Home screen / Install app</strong>. Once installed, you can share any link from Chrome or another app directly to <strong>The Neuron</strong> and tap Save.</p>
-      <h3>Desktop browser (Bookmarklet)</h3>
-      <p class="muted">If your browser allows bookmarks, drag this button to your bookmarks bar to save any open webpage in 2 clicks:</p>
-      <div class="actions-row">
-        <a href="${escapeHtml(bookmarkletHref)}" class="btn btn-sm" id="bookmarklet-link">Save to The Neuron</a>
+      <h2 style="margin-top:0;">Import backup</h2>
+      <div class="field">
+        <label for="import-file-input">Choose a v1 or v2 JSON backup file</label>
+        <input id="import-file-input" class="input" type="file" accept="application/json,.json">
+      </div>
+      <div id="import-preview-box" hidden></div>
+      <div id="import-error-box" class="card card-warn" role="alert" hidden></div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0;">Quick save bookmarklet (desktop)</h2>
+      <p class="muted">Drag to your bookmarks bar to save any webpage. On login-only sites (eTG, AMH, RACGP GP Learning), selected text is never copied — only the link and title.</p>
+      <a href="${escapeHtml(bookmarkletHref)}" class="btn btn-sm" id="bookmarklet-link">Save to The Neuron</a>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0;">Markdown export &amp; Study intervals</h2>
+      <div class="row-actions" style="margin-bottom:var(--space-4);">
+        <button type="button" class="btn" id="export-md-btn">Export whole library as Markdown (.md)</button>
+      </div>
+      <form id="leitner-form" class="row-actions" style="margin-bottom:var(--space-4);">
+        <label for="leitner-input">Leitner box intervals (5 numbers, days):</label>
+        <input id="leitner-input" class="input" style="max-width:220px;" value="${escapeHtml((state.meta.settings?.leitnerIntervals || DEFAULT_LEITNER_INTERVALS).join(", "))}">
+        <button type="submit" class="btn btn-sm">Save intervals</button>
+      </form>
+      <h2 style="margin-top:0;">Display</h2>
+      <div class="row-actions">
+        <span>Text size:</span>
+        ${["default", "large", "larger"].map((sz) => `<button type="button" class="tab-btn ${textSize === sz ? "active" : ""}" data-text-size="${sz}">${sz.charAt(0).toUpperCase() + sz.slice(1)}</button>`).join("")}
       </div>
     </div>
 
-    <div class="privacy-banner">
-      Privacy rule: Never store patient names, DOBs, Medicare numbers, clinical photos, or any identifiable patient information in this app.
+    <div class="card">
+      <h2 style="margin-top:0;">Sample library &amp; reset</h2>
+      <div class="row-actions">
+        <button type="button" class="btn" id="settings-load-sample">Load sample library</button>
+        <button type="button" class="btn btn-danger" id="settings-clear-all">Clear all local data</button>
+      </div>
     </div>
   `;
 
-  document.getElementById("export-backup-btn")?.addEventListener("click", async () => {
-    const payload = await buildBackupPayload();
+  function triggerDownload(payload, prefix) {
     const json = JSON.stringify(payload, null, 2);
     const blob = new Blob([json], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const dateStamp = new Date().toISOString().slice(0, 10);
     const a = document.createElement("a");
-    a.href = url;
-    a.download = "the-neuron-backup-" + dateStamp + ".json";
-    document.body.appendChild(a);
+    a.href = URL.createObjectURL(blob);
+    a.download = prefix + "-" + new Date().toISOString().slice(0, 10) + ".json";
     a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast("Backup downloaded.");
-    await refreshData();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  root.querySelector("#export-full-btn")?.addEventListener("click", async () => {
+    const payload = await buildFullBackupPayload();
+    triggerDownload(payload, "the-neuron-backup");
+    await refreshState();
+    showToast(payload.overSizeWarn ? "Full backup exported (over 100 MB — consider Library-only for frequent copies)." : "Full backup exported.");
   });
 
-  document.getElementById("import-backup-input")?.addEventListener("change", async (e) => {
-    const errEl = document.getElementById("import-error");
-    errEl.classList.add("hidden");
+  root.querySelector("#export-lib-btn")?.addEventListener("click", async () => {
+    const payload = await buildLibraryBackupPayload();
+    triggerDownload(payload, "the-neuron-library");
+    await refreshState();
+    showToast(payload.incompleteForPdfs ? "Library-only backup exported (excludes PDF files)." : "Backup exported.");
+  });
+
+  root.querySelector("#import-file-input")?.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
-    e.target.value = "";
+    const prevBox = root.querySelector("#import-preview-box");
+    const errBox = root.querySelector("#import-error-box");
+    prevBox.hidden = true;
+    errBox.hidden = true;
     if (!file) return;
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      const check = validateBackupPayload(parsed);
-      if (!check.ok) {
-        errEl.textContent = check.error;
-        errEl.classList.remove("hidden");
+      const raw = JSON.parse(await file.text());
+      const v = validateBackupPayload(raw);
+      if (!v.ok) {
+        errBox.textContent = v.error;
+        errBox.hidden = false;
         return;
       }
-      openRestoreConfirmModal(check.data, file.name);
-    } catch {
-      errEl.textContent = "Could not read file. Please choose a valid JSON backup file.";
-      errEl.classList.remove("hidden");
-    }
-  });
-
-  document.getElementById("backup-load-sample-btn")?.addEventListener("click", async () => {
-    await loadSampleLibrary();
-    showToast("Sample library loaded.");
-    await refreshData();
-  });
-
-  document.getElementById("backup-clear-all-btn")?.addEventListener("click", () => {
-    openConfirmModal({
-      title: "Clear all data on this device?",
-      message: "This deletes all saved sources and notes from this browser. Export a backup first if you want to keep them. Starter topics will be kept.",
-      confirmLabel: "Clear all data",
-      danger: true,
-      onConfirm: async () => {
-        await clearAllData({ keepStarterTopics: true });
-        showToast("All sources and notes cleared.");
-        await refreshData();
-      }
-    });
-  });
-}
-
-/* ---------------- Modals ---------------- */
-
-function openModal(html) {
-  $modalCard.innerHTML = html;
-  $modalBackdrop.classList.remove("hidden");
-  const firstInput = $modalCard.querySelector("input, textarea, select, button");
-  if (firstInput) firstInput.focus();
-}
-
-function closeModal() {
-  $modalBackdrop.classList.add("hidden");
-  $modalCard.innerHTML = "";
-}
-
-function openSaveModal({ url = "", title = "", note = "", topicId = "", fromShare = false, duplicateSource = null } = {}) {
-  const shareBanner = fromShare
-    ? `<div class="info-banner" style="margin-bottom:12px;">Shared to The Neuron — check the details below and tap Save.</div>`
-    : "";
-
-  openModal(`
-    <div class="modal-header">
-      <h2 id="modal-title">Save a link</h2>
-      <button type="button" class="btn btn-sm" id="modal-close-btn" aria-label="Close">Close</button>
-    </div>
-    ${shareBanner}
-    <div id="save-dup-warning" class="privacy-banner ${duplicateSource ? "" : "hidden"}">
-      This link is already in your library.
-      <button type="button" class="text-btn" id="open-dup-btn" style="margin-left:6px;">Open existing</button>
-    </div>
-    <form id="save-link-form">
-      <div class="field">
-        <label for="save-url">URL (required)</label>
-        <input id="save-url" type="url" class="input" value="${escapeHtml(url)}" placeholder="https://…" required>
-      </div>
-      <div class="field">
-        <label for="save-title">Title (optional — auto-filled from URL if blank)</label>
-        <input id="save-title" type="text" class="input" value="${escapeHtml(title)}" placeholder="e.g. AJGP Thyroid Disorders Guide">
-      </div>
-      <div class="field">
-        <label for="save-topic">Topic (optional — leave blank for Inbox)</label>
-        <select id="save-topic" class="select">
-          <option value="">Save to Inbox (file later)</option>
-          ${topicOptionsHtml(topicId)}
-        </select>
-      </div>
-      <div class="field">
-        <label for="save-access">Source access</label>
-        <select id="save-access" class="select">
-          <option value="public">Public webpage</option>
-          <option value="login_required">Login required (e.g. RACGP gplearning)</option>
-          <option value="subscription">Subscription (e.g. eTG, AMH)</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="save-note">Optional note (your own — no patient data)</label>
-        <textarea id="save-note" class="textarea" placeholder="Optional takeaway or why you saved this link…">${escapeHtml(note)}</textarea>
-      </div>
-      <div id="save-form-error" class="form-error hidden" role="alert"></div>
-      <div class="modal-footer">
-        <button type="button" class="btn" id="save-cancel-btn">Cancel</button>
-        <button type="submit" class="btn btn-primary" id="save-submit-btn">${topicId ? "Save & File" : "Save to Inbox"}</button>
-      </div>
-    </form>
-  `);
-
-  let currentDup = duplicateSource;
-  const urlEl = document.getElementById("save-url");
-  const topicEl = document.getElementById("save-topic");
-  const submitBtn = document.getElementById("save-submit-btn");
-  const dupBox = document.getElementById("save-dup-warning");
-
-  function checkDup() {
-    const norm = normalizeUrl(urlEl.value);
-    currentDup = norm ? state.sources.find((s) => s.normalizedUrl === norm) || null : null;
-    dupBox.classList.toggle("hidden", !currentDup);
-  }
-
-  urlEl.addEventListener("input", checkDup);
-  topicEl.addEventListener("change", () => {
-    submitBtn.textContent = topicEl.value ? "Save & File" : "Save to Inbox";
-  });
-
-  document.getElementById("open-dup-btn")?.addEventListener("click", () => {
-    if (currentDup) {
-      closeModal();
-      navigate("source", { sourceId: currentDup.id });
-    }
-  });
-
-  document.getElementById("modal-close-btn")?.addEventListener("click", closeModal);
-  document.getElementById("save-cancel-btn")?.addEventListener("click", closeModal);
-
-  document.getElementById("save-link-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const errEl = document.getElementById("save-form-error");
-    errEl.classList.add("hidden");
-    const rawUrl = urlEl.value.trim();
-    if (!isValidHttpUrl(rawUrl)) {
-      errEl.textContent = "Please enter a valid http:// or https:// URL.";
-      errEl.classList.remove("hidden");
-      return;
-    }
-    const chosenTopic = topicEl.value;
-    const saved = await saveSource({
-      url: rawUrl,
-      title: document.getElementById("save-title").value.trim(),
-      accessStatus: document.getElementById("save-access").value,
-      topicIds: chosenTopic ? [chosenTopic] : []
-    });
-    const noteText = document.getElementById("save-note").value.trim();
-    if (noteText) {
-      await saveNote({
-        sourceId: saved.id,
-        topicId: chosenTopic || null,
-        kind: "note",
-        text: noteText
-      });
-    }
-    closeModal();
-    showToast(chosenTopic ? "Saved and filed." : "Saved to Inbox.");
-    await refreshData();
-  });
-}
-
-function openEditSourceModal(source) {
-  openModal(`
-    <div class="modal-header">
-      <h2 id="modal-title">Edit source details</h2>
-      <button type="button" class="btn btn-sm" id="modal-close-btn">Close</button>
-    </div>
-    <form id="edit-source-form">
-      <div class="field">
-        <label for="es-title">Title</label>
-        <input id="es-title" type="text" class="input" value="${escapeHtml(source.title)}" required>
-      </div>
-      <div class="field">
-        <label for="es-url">URL</label>
-        <input id="es-url" type="url" class="input" value="${escapeHtml(source.url)}" required>
-      </div>
-      <div class="field">
-        <label for="es-publisher">Publisher</label>
-        <input id="es-publisher" type="text" class="input" value="${escapeHtml(source.publisher || "")}">
-      </div>
-      <div class="field">
-        <label for="es-access">Access status</label>
-        <select id="es-access" class="select">
-          <option value="public" ${source.accessStatus === "public" ? "selected" : ""}>Public webpage</option>
-          <option value="login_required" ${source.accessStatus === "login_required" ? "selected" : ""}>Login required</option>
-          <option value="subscription" ${source.accessStatus === "subscription" ? "selected" : ""}>Subscription</option>
-        </select>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn" id="es-cancel-btn">Cancel</button>
-        <button type="submit" class="btn btn-primary">Save changes</button>
-      </div>
-    </form>
-  `);
-
-  document.getElementById("modal-close-btn")?.addEventListener("click", closeModal);
-  document.getElementById("es-cancel-btn")?.addEventListener("click", closeModal);
-  document.getElementById("edit-source-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const nextUrl = document.getElementById("es-url").value.trim();
-    if (!isValidHttpUrl(nextUrl)) {
-      showToast("Invalid URL.");
-      return;
-    }
-    await saveSource({
-      ...source,
-      title: document.getElementById("es-title").value.trim(),
-      url: nextUrl,
-      publisher: document.getElementById("es-publisher").value.trim(),
-      accessStatus: document.getElementById("es-access").value
-    });
-    closeModal();
-    showToast("Source updated.");
-    await refreshData();
-  });
-}
-
-function openTopicModal({ topic = null, parentId = null } = {}) {
-  const isEdit = Boolean(topic);
-  const topLevel = getSortedTopics().filter((t) => !t.parentId && (!topic || t.id !== topic.id));
-  const selectedParent = isEdit ? (topic.parentId || "") : (parentId || "");
-
-  openModal(`
-    <div class="modal-header">
-      <h2 id="modal-title">${isEdit ? "Rename / edit topic" : "Add topic"}</h2>
-      <button type="button" class="btn btn-sm" id="modal-close-btn">Close</button>
-    </div>
-    <form id="topic-form">
-      <div class="field">
-        <label for="topic-name">Topic name</label>
-        <input id="topic-name" type="text" class="input" value="${escapeHtml(topic ? topic.name : "")}" placeholder="e.g. Cardiology" required>
-      </div>
-      <div class="field">
-        <label for="topic-parent">Parent chapter (optional)</label>
-        <select id="topic-parent" class="select">
-          <option value="">None (top-level chapter)</option>
-          ${topLevel.map((p) => `<option value="${escapeHtml(p.id)}" ${selectedParent === p.id ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
-        </select>
-      </div>
-      <div class="field">
-        <label for="topic-desc">Short description (optional)</label>
-        <input id="topic-desc" type="text" class="input" value="${escapeHtml(topic ? topic.description : "")}" placeholder="What belongs here?">
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn" id="topic-cancel-btn">Cancel</button>
-        <button type="submit" class="btn btn-primary">${isEdit ? "Save changes" : "Create topic"}</button>
-      </div>
-    </form>
-  `);
-
-  document.getElementById("modal-close-btn")?.addEventListener("click", closeModal);
-  document.getElementById("topic-cancel-btn")?.addEventListener("click", closeModal);
-  document.getElementById("topic-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const name = document.getElementById("topic-name").value.trim();
-    if (!name) return;
-    await saveTopic({
-      ...(topic || {}),
-      name,
-      parentId: document.getElementById("topic-parent").value || null,
-      description: document.getElementById("topic-desc").value.trim()
-    });
-    closeModal();
-    showToast(isEdit ? "Topic updated." : "Topic created.");
-    await refreshData();
-  });
-}
-
-function openEditNoteModal(note) {
-  openModal(`
-    <div class="modal-header">
-      <h2 id="modal-title">Edit your note</h2>
-      <button type="button" class="btn btn-sm" id="modal-close-btn">Close</button>
-    </div>
-    <div class="privacy-banner">
-      Privacy reminder: Do not enter any patient data.
-    </div>
-    <form id="edit-note-form">
-      <div class="field">
-        <label for="en-kind">Type</label>
-        <select id="en-kind" class="select">
-          <option value="note" ${note.kind === "note" ? "selected" : ""}>Your note</option>
-          <option value="pearl" ${note.kind === "pearl" ? "selected" : ""}>Clinical pearl</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="en-text">Note text</label>
-        <textarea id="en-text" class="textarea" required>${escapeHtml(note.text)}</textarea>
-      </div>
-      <div class="modal-footer">
-        <button type="button" class="btn" id="en-cancel-btn">Cancel</button>
-        <button type="submit" class="btn btn-primary">Save note</button>
-      </div>
-    </form>
-  `);
-
-  document.getElementById("modal-close-btn")?.addEventListener("click", closeModal);
-  document.getElementById("en-cancel-btn")?.addEventListener("click", closeModal);
-  document.getElementById("edit-note-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const text = document.getElementById("en-text").value.trim();
-    if (!text) return;
-    await saveNote({
-      ...note,
-      kind: document.getElementById("en-kind").value,
-      text
-    });
-    closeModal();
-    showToast("Note updated.");
-    await refreshData();
-  });
-}
-
-function openRestoreConfirmModal(validatedData, fileName) {
-  openModal(`
-    <div class="modal-header">
-      <h2 id="modal-title">Confirm backup restore</h2>
-      <button type="button" class="btn btn-sm" id="modal-close-btn">Close</button>
-    </div>
-    <p>File: <strong>${escapeHtml(fileName)}</strong></p>
-    <p>Backup contains <strong>${validatedData.topics.length}</strong> topics, <strong>${validatedData.sources.length}</strong> sources, and <strong>${validatedData.notes.length}</strong> notes${validatedData.exportedAt ? " (exported " + escapeHtml(formatDate(validatedData.exportedAt)) + ")" : ""}.</p>
-    <p class="muted">Choose whether to replace everything currently on this device or merge the backup with your existing items.</p>
-    <div class="modal-footer">
-      <button type="button" class="btn" id="restore-cancel-btn">Cancel</button>
-      <button type="button" class="btn" id="restore-merge-btn">Merge with existing</button>
-      <button type="button" class="btn btn-primary" id="restore-replace-btn">Replace all data</button>
-    </div>
-  `);
-
-  document.getElementById("modal-close-btn")?.addEventListener("click", closeModal);
-  document.getElementById("restore-cancel-btn")?.addEventListener("click", closeModal);
-  document.getElementById("restore-merge-btn")?.addEventListener("click", async () => {
-    await restoreBackup(validatedData, "merge");
-    closeModal();
-    showToast("Backup merged.");
-    await refreshData();
-  });
-  document.getElementById("restore-replace-btn")?.addEventListener("click", async () => {
-    await restoreBackup(validatedData, "replace");
-    closeModal();
-    showToast("Backup restored (replaced device data).");
-    await refreshData();
-  });
-}
-
-function openConfirmModal({ title, message, confirmLabel, danger = false, onConfirm }) {
-  openModal(`
-    <div class="modal-header">
-      <h2 id="modal-title">${escapeHtml(title)}</h2>
-      <button type="button" class="btn btn-sm" id="modal-close-btn">Close</button>
-    </div>
-    <p>${escapeHtml(message)}</p>
-    <div class="modal-footer">
-      <button type="button" class="btn" id="confirm-cancel-btn">Cancel</button>
-      <button type="button" class="btn ${danger ? "btn-danger" : "btn-primary"}" id="confirm-ok-btn">${escapeHtml(confirmLabel)}</button>
-    </div>
-  `);
-  document.getElementById("modal-close-btn")?.addEventListener("click", closeModal);
-  document.getElementById("confirm-cancel-btn")?.addEventListener("click", closeModal);
-  document.getElementById("confirm-ok-btn")?.addEventListener("click", async () => {
-    closeModal();
-    await onConfirm();
-  });
-}
-
-/* ---------------- Global event delegation ---------------- */
-
-document.addEventListener("click", async (e) => {
-  const navBtn = e.target.closest("[data-nav]");
-  if (navBtn) {
-    navigate(navBtn.getAttribute("data-nav"));
-    return;
-  }
-
-  const topicBtn = e.target.closest("[data-open-topic]");
-  if (topicBtn) {
-    navigate("topic", { topicId: topicBtn.getAttribute("data-open-topic") });
-    return;
-  }
-
-  const sourceBtn = e.target.closest("[data-open-source]");
-  if (sourceBtn) {
-    navigate("source", { sourceId: sourceBtn.getAttribute("data-open-source") });
-    return;
-  }
-
-  const quickFileBtn = e.target.closest("[data-quick-file]");
-  if (quickFileBtn) {
-    const sid = quickFileBtn.getAttribute("data-quick-file");
-    const select = document.getElementById("file-select-" + sid);
-    const chosenTopic = select?.value;
-    if (!chosenTopic) {
-      showToast("Choose a topic first.");
-      return;
-    }
-    const src = getSourceById(sid);
-    if (src) {
-      await saveSource({ ...src, topicIds: [chosenTopic] });
-      showToast("Filed under " + (getTopicById(chosenTopic)?.name || "topic") + ".");
-      await refreshData();
-    }
-    return;
-  }
-
-  const toggleReadBtn = e.target.closest("[data-toggle-read]");
-  if (toggleReadBtn) {
-    const sid = toggleReadBtn.getAttribute("data-toggle-read");
-    const src = getSourceById(sid);
-    if (src) {
-      const next = src.readingState === "reviewed" ? "unread" : "reviewed";
-      await saveSource({ ...src, readingState: next });
-      showToast(next === "reviewed" ? "Marked reviewed." : "Marked unread.");
-      await refreshData();
-    }
-    return;
-  }
-
-  const openOrig = e.target.closest("[data-mark-opened]");
-  if (openOrig) {
-    const sid = openOrig.getAttribute("data-mark-opened");
-    const src = getSourceById(sid);
-    if (src) {
-      saveSource({ ...src, lastOpenedAt: new Date().toISOString() }).catch(() => {});
-    }
-    return;
-  }
-
-  const addSubBtn = e.target.closest("[data-add-subtopic]");
-  if (addSubBtn) {
-    openTopicModal({ parentId: addSubBtn.getAttribute("data-add-subtopic") });
-    return;
-  }
-
-  const renameBtn = e.target.closest("[data-rename-topic]");
-  if (renameBtn) {
-    const t = getTopicById(renameBtn.getAttribute("data-rename-topic"));
-    if (t) openTopicModal({ topic: t });
-    return;
-  }
-
-  const deleteTopicBtn = e.target.closest("[data-delete-topic]");
-  if (deleteTopicBtn) {
-    const t = getTopicById(deleteTopicBtn.getAttribute("data-delete-topic"));
-    if (t) {
-      openConfirmModal({
-        title: "Delete topic?",
-        message: `Delete "${t.name}"? Sources only in this topic will move back to your Inbox.`,
-        confirmLabel: "Delete topic",
-        danger: true,
-        onConfirm: async () => {
-          await deleteTopic(t.id);
-          showToast("Topic deleted.");
-          navigate("library");
-          await refreshData();
+      const prev = await previewBackupImport(v.data);
+      prevBox.hidden = false;
+      prevBox.innerHTML = `
+        <div class="card card-alt">
+          <p><strong>Backup v${prev.sourceVersion} (${prev.backupKind})</strong> · Exported: ${formatDateShort(prev.exportedAt)}</p>
+          <p>Topics: ${prev.counts.topics} · Sources: ${prev.counts.sources} · Notes: ${prev.counts.notes} · PDFs included: ${prev.counts.includedPdfs} · Missing PDFs: ${prev.counts.missingPdfs}</p>
+          <p class="field-hint">Merge (default) keeps both sides if both changed the same item. Replace overwrites this device's library.</p>
+          <div class="row-actions">
+            <button type="button" class="btn btn-primary" id="imp-merge-btn">Merge (recommended)</button>
+            <button type="button" class="btn btn-danger" id="imp-replace-btn">Replace library</button>
+          </div>
+        </div>`;
+      prevBox.querySelector("#imp-merge-btn")?.addEventListener("click", async () => {
+        errBox.hidden = true;
+        try {
+          const r = await restoreBackup(v.data, "merge");
+          await refreshState();
+          showToast("Merged: " + r.added + " added, " + r.updated + " updated, " + r.conflicts + " conflicts.");
+          renderSettings(root);
+        } catch (err) {
+          errBox.textContent = "Merge failed (existing library unchanged): " + (err?.message || String(err));
+          errBox.hidden = false;
         }
       });
+      prevBox.querySelector("#imp-replace-btn")?.addEventListener("click", () => {
+        errBox.hidden = true;
+        const curSourcesCount = state.sources.filter((s) => !s.deletedAt).length;
+        const curNotesCount = state.notes.filter((n) => !n.deletedAt).length;
+        let confirmBox = prevBox.querySelector("#imp-replace-confirm");
+        if (!confirmBox) {
+          confirmBox = document.createElement("div");
+          confirmBox.id = "imp-replace-confirm";
+          confirmBox.className = "card card-warn";
+          confirmBox.setAttribute("role", "alertdialog");
+          confirmBox.style.marginTop = "12px";
+          confirmBox.innerHTML = `
+            <p style="margin:0 0 8px;"><strong>Replace this device's library?</strong> This will overwrite ${curSourcesCount} sources and ${curNotesCount} notes on this device.</p>
+            <div class="row-actions">
+              <button type="button" class="btn" id="imp-download-first-btn">Download current library first</button>
+              <button type="button" class="btn btn-danger" id="imp-confirm-replace-btn">Confirm replace library</button>
+              <button type="button" class="btn" id="imp-cancel-replace-btn">Cancel</button>
+            </div>`;
+          prevBox.appendChild(confirmBox);
+          confirmBox.querySelector("#imp-download-first-btn")?.addEventListener("click", async () => {
+            const payload = await buildLibraryBackupPayload();
+            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = "the-neuron-before-replace-" + new Date().toISOString().slice(0, 10) + ".json";
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+            showToast("Current library downloaded.");
+          });
+          confirmBox.querySelector("#imp-cancel-replace-btn")?.addEventListener("click", () => confirmBox.remove());
+          confirmBox.querySelector("#imp-confirm-replace-btn")?.addEventListener("click", async () => {
+            errBox.hidden = true;
+            try {
+              await restoreBackup(v.data, "replace");
+              await refreshState();
+              showToast("Library replaced from backup.");
+              renderSettings(root);
+            } catch (err) {
+              errBox.textContent = "Replace failed (existing library unchanged): " + (err?.message || String(err));
+              errBox.hidden = false;
+            }
+          });
+        }
+      });
+    } catch (err) {
+      errBox.textContent = "Could not read backup file: " + (err?.message || String(err));
+      errBox.hidden = false;
     }
+  });
+
+  root.querySelector("#export-md-btn")?.addEventListener("click", () => {
+    const md = buildLibraryMarkdown(state, null);
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "the-neuron-library-" + new Date().toISOString().slice(0, 10) + ".md";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    showToast("Library exported as Markdown.");
+  });
+  root.querySelector("#leitner-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const nums = (root.querySelector("#leitner-input").value || "").split(",").map((x) => Number(x.trim())).filter((n) => Number.isFinite(n) && n >= 1);
+    if (nums.length !== 5) { showToast("Enter 5 positive numbers (e.g. 1, 3, 7, 16, 35)."); return; }
+    const next = { ...(state.meta.settings || {}), leitnerIntervals: nums };
+    await setMeta("settings", next);
+    await refreshState();
+    showToast("Study intervals saved.");
+  });
+  root.querySelectorAll("[data-text-size]").forEach((b) => b.addEventListener("click", async () => {
+    const next = { ...(state.meta.settings || {}), textSize: b.getAttribute("data-text-size") };
+    await setMeta("settings", next);
+    await refreshState();
+    renderSettings(root);
+  }));
+
+  root.querySelector("#settings-load-sample")?.addEventListener("click", async () => {
+    await loadSampleLibrary();
+    await refreshState();
+    showToast("Sample library loaded.");
+    renderSettings(root);
+  });
+
+  root.querySelector("#settings-clear-all")?.addEventListener("click", async () => {
+    await clearAllData({ keepStarterTopics: true });
+    await refreshState();
+    showToast("Local library cleared.");
+    renderSettings(root);
+  });
+}
+
+function renderGlossary(root) {
+  setActiveNav("library");
+  root.innerHTML = `
+    <div class="page-header">
+      <div><p class="page-eyebrow">Library › Glossary</p><h1 class="page-title">Glossary &amp; synonyms</h1></div>
+    </div>
+    <div class="item-list">
+      ${state.glossary.length === 0 ? '<div class="card"><p class="muted">No glossary entries yet.</p></div>' : state.glossary.map((g) => `
+        <div class="card">
+          <strong>${escapeHtml(g.term)}</strong> ${g.abbreviation ? '<span class="badge badge-info">' + escapeHtml(g.abbreviation) + '</span>' : ""}
+          <p class="muted" style="margin:6px 0 0;">${escapeHtml(g.definition || "")}</p>
+        </div>`).join("")}
+    </div>
+  `;
+}
+
+function renderMore(root) {
+  setActiveNav("more");
+  root.innerHTML = `
+    <div class="page-header"><div><p class="page-eyebrow">More</p><h1 class="page-title">All sections</h1></div></div>
+    <div class="item-list">
+      <a href="#/search" class="btn">Search library</a>
+      <a href="#/ask" class="btn">Ask your library</a>
+      <a href="#/progress" class="btn">Progress</a>
+      <a href="#/glossary" class="btn">Glossary &amp; synonyms</a>
+      <a href="#/relationships" class="btn">Relationship list</a>
+      <a href="#/settings" class="btn">Settings &amp; backup</a>
+      <a href="#/help" class="btn">Help &amp; setup</a>
+    </div>
+  `;
+}
+
+function renderHelp(root) {
+  setActiveNav("settings");
+  root.innerHTML = `
+    <div class="page-header"><div><p class="page-eyebrow">Help</p><h1 class="page-title">Using The Neuron</h1></div></div>
+    <div class="card">
+      <h2 style="margin-top:0;">Saving from Android</h2>
+      <p>Install The Neuron from Chrome (Menu → Install app). Then tap Share on any webpage and pick The Neuron to save in 1 tap.</p>
+      <h2>Moving data between phone and PC</h2>
+      <p>All data stays on this device only. Export a JSON backup in Settings &amp; backup and import it on your other device using Merge.</p>
+      <h2>Upgrading from the earlier version</h2>
+      <p>On current browsers, opening this version copies the earlier library on this device automatically. Older browsers that cannot list stored databases will not copy it automatically: export a backup file from the earlier version, then import that backup here in Settings &amp; backup.</p>
+      <h2>Privacy boundary</h2>
+      <p>Never enter patient names, dates of birth, Medicare numbers, or identifiable details.</p>
+    </div>
+  `;
+}
+
+let routeCleanup = null;
+
+function makeViewCtx() {
+  return {
+    refresh: refreshState,
+    toast: showToast,
+    renderSourceRow,
+    renderNoteCard,
+    reviewTab,
+    setReviewTab: (t) => { reviewTab = t; },
+    getSearchQuery: () => searchQuery,
+    setSearchQuery: (q) => { searchQuery = q; }
+  };
+}
+
+function renderRoute() {
+  if (typeof routeCleanup === "function") { try { routeCleanup(); } catch {} routeCleanup = null; }
+  document.body.classList.remove("study-session-active");
+  const root = document.getElementById("view-root");
+  const hash = (location.hash || "#/home").replace(/^#/, "");
+  const [pathPart, queryPart] = hash.split("?");
+  const params = new URLSearchParams(queryPart || "");
+  const ctx = makeViewCtx();
+
+  if (pathPart === "/home" || pathPart === "/" || pathPart === "") renderHome(root);
+  else if (pathPart === "/library") { setActiveNav("library"); renderLibraryView(root, state, ctx); }
+  else if (pathPart.startsWith("/topic/")) renderTopicDetail(root, decodeURIComponent(pathPart.slice(7)));
+  else if (pathPart.startsWith("/source/")) { setActiveNav("library"); renderSourceDetailView(root, decodeURIComponent(pathPart.slice(8)), state, ctx); }
+  else if (pathPart === "/capture") {
+    setActiveNav("capture");
+    renderCaptureView(root, state, {
+      isSheet: false,
+      prefill: { mode: params.get("mode") || "later", type: params.get("type") || undefined, topicIds: params.get("topic") ? [params.get("topic")] : [] },
+      onSaved: async (_saved, msg) => { await refreshState(); showToast(msg || "Saved"); location.hash = "#/home"; }
+    });
+  }
+  else if (pathPart === "/search") renderSearch(root);
+  else if (pathPart === "/ask") { setActiveNav("ask"); renderAskView(root, state, ctx); }
+  else if (pathPart === "/review" || pathPart === "/inbox") { setActiveNav("review"); renderReviewView(root, state, ctx); }
+  else if (pathPart === "/settings") renderSettings(root);
+  else if (pathPart === "/glossary") { setActiveNav("library"); renderGlossaryView(root, state, ctx); }
+  else if (pathPart === "/relationships") { setActiveNav("library"); renderRelationshipsView(root, state, ctx); }
+  else if (pathPart === "/study") { setActiveNav("study"); routeCleanup = renderStudyView(root, state, ctx, params.get("topic") || null); }
+  else if (pathPart === "/progress") { setActiveNav("progress"); renderProgressView(root, state, ctx); }
+  else if (pathPart === "/more") renderMore(root);
+  else if (pathPart === "/help") renderHelp(root);
+  else renderHome(root);
+}
+
+// Global click handler for opening stored PDFs via local blob URL (zero external calls)
+document.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-open-pdf]");
+  if (!btn) return;
+  const attId = btn.getAttribute("data-open-pdf");
+  const att = await getAttachmentBlob(attId);
+  if (!att || !att.blob) {
+    showToast("PDF file is not on this device.");
     return;
   }
-
-  const editNoteBtn = e.target.closest("[data-edit-note]");
-  if (editNoteBtn) {
-    const n = state.notes.find((x) => x.id === editNoteBtn.getAttribute("data-edit-note"));
-    if (n) openEditNoteModal(n);
-    return;
-  }
-
-  const deleteNoteBtn = e.target.closest("[data-delete-note]");
-  if (deleteNoteBtn) {
-    const nid = deleteNoteBtn.getAttribute("data-delete-note");
-    await deleteNote(nid);
-    showToast("Note deleted.");
-    await refreshData();
-    return;
-  }
+  const url = URL.createObjectURL(att.blob);
+  window.open(url, "_blank", "noopener");
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
 });
 
-document.getElementById("open-save-btn")?.addEventListener("click", () => openSaveModal());
-document.getElementById("sidebar-add-topic-btn")?.addEventListener("click", () => openTopicModal());
-
-$modalBackdrop.addEventListener("click", (e) => {
-  if (e.target === $modalBackdrop) closeModal();
-});
-
-// Live search & keyboard shortcuts
-document.getElementById("search-form")?.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const q = $searchInput.value.trim();
-  if (q) {
-    state.searchQuery = q;
-    navigate("search", { keepSearch: true });
-  }
-});
-
-$searchInput.addEventListener("input", () => {
-  const q = $searchInput.value.trim();
-  $searchClear.classList.toggle("hidden", !q);
-  if (q) {
-    state.searchQuery = q;
-    if (state.view !== "search") {
-      state.previousView = state.view;
-      state.view = "search";
-      renderChrome();
-    }
-    renderSearchResults();
-  } else if (state.view === "search") {
-    navigate(state.previousView === "search" ? "home" : state.previousView);
-  }
-});
-
-$searchClear.addEventListener("click", () => {
-  $searchInput.value = "";
-  $searchClear.classList.add("hidden");
-  if (state.view === "search") {
-    navigate(state.previousView === "search" ? "home" : state.previousView);
-  }
-  $searchInput.focus();
-});
-
+// Single-key "/" search shortcut disabled while typing (WCAG 2.1.4)
 document.addEventListener("keydown", (e) => {
-  const tag = (e.target && e.target.tagName) || "";
-  const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
+  if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+  const tag = (document.activeElement?.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable) return;
+  e.preventDefault();
+  location.hash = "#/search";
+  setTimeout(() => document.getElementById("search-input")?.focus(), 40);
+});
 
-  if (e.key === "Escape" && !$modalBackdrop.classList.contains("hidden")) {
-    closeModal();
+async function boot() {
+  onDatabaseVersionChange(() => {
+    const b = document.getElementById("update-banner");
+    if (b) b.hidden = false;
+  });
+  onDatabaseBlocked(() => {
+    const b = document.getElementById("update-banner");
+    if (b) b.hidden = false;
+  });
+  document.getElementById("reload-app-btn")?.addEventListener("click", () => window.location.reload());
+
+  function updateOnline() {
+    const b = document.getElementById("offline-banner");
+    if (b) b.hidden = navigator.onLine !== false;
+  }
+  window.addEventListener("online", updateOnline);
+  window.addEventListener("offline", updateOnline);
+  updateOnline();
+
+  document.getElementById("mobile-fab")?.addEventListener("click", () => openCaptureSheet({}));
+  document.getElementById("focus-mode-btn")?.addEventListener("click", async () => {
+    const next = { ...(state.meta.settings || {}), focusMode: !state.meta.settings?.focusMode };
+    await setMeta("settings", next);
+    await refreshState();
+  });
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+
+  try {
+    await ensureReady();
+    await refreshState();
+  } catch (err) {
+    const b = document.getElementById("migration-error-banner");
+    const t = document.getElementById("migration-error-text");
+    if (b && t) {
+      t.textContent = "Could not initialise local library: " + (err?.message || String(err));
+      b.hidden = false;
+    }
+    document.getElementById("retry-migration-btn")?.addEventListener("click", () => {
+      resetDbConnection();
+      window.location.reload();
+    });
     return;
   }
 
-  if (typing) return;
+  window.addEventListener("hashchange", renderRoute);
+  renderRoute();
 
-  if (e.key === "/") {
-    e.preventDefault();
-    $searchInput.focus();
-    $searchInput.select();
-  } else if (e.key === "n" && !e.metaKey && !e.ctrlKey && !e.altKey) {
-    e.preventDefault();
-    openSaveModal();
-  }
-});
-
-/* ---------------- Boot & PWA ---------------- */
-
-async function init() {
-  const data = await ensureInitialized();
-  state.topics = data.topics;
-  state.sources = data.sources;
-  state.notes = data.notes;
-  state.meta = data.meta;
-  renderChrome();
-  renderMain();
-
-  // Handle Android share_target GET params (?title=...&text=...&url=...)
+  // Handle Android share_target GET params (?title=...&text=...&url=...&source_app=...&shared_file=1)
   const shared = parseShareTargetParams(window.location.search);
   if (shared) {
-    const dup = shared.url
-      ? state.sources.find((s) => s.normalizedUrl === normalizeUrl(shared.url)) || null
-      : null;
-    openSaveModal({
+    try { history.replaceState(null, "", window.location.pathname + window.location.hash); } catch {}
+    openCaptureSheet({
+      shareKind: shared.kind,
       url: shared.url,
       title: shared.title,
-      note: shared.note,
-      fromShare: true,
-      duplicateSource: dup
+      text: shared.text,
+      sourceApp: shared.sourceApp,
+      mode: "later"
     });
-    // Clean URL params so reload doesn't re-trigger the modal
-    if (window.history && window.history.replaceState) {
-      const cleanUrl = window.location.pathname + window.location.hash;
-      window.history.replaceState({}, document.title, cleanUrl);
-    }
-  }
-
-  // Register Service Worker for offline + Android installability
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
   }
 }
 
-init();
+boot();
