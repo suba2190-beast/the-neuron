@@ -154,7 +154,7 @@ function openCaptureSheet(prefill = {}) {
     prefill,
     onClose: requestClose,
     onSaved: async (_saved, msg) => {
-      close();
+      forceClose();
       await refreshState();
       showToast(msg || "Saved");
       renderRoute();
@@ -1018,6 +1018,7 @@ function renderRoute() {
   const root = document.getElementById("view-root");
   const hash = (location.hash || "#/home").replace(/^#/, "");
   const [pathPart, queryPart] = hash.split("?");
+  document.body.classList.toggle("page-no-fab", pathPart === "/capture" || pathPart === "/settings");
   const params = new URLSearchParams(queryPart || "");
   const ctx = makeViewCtx();
 

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="The Neuron icon">
+  <rect width="512" height="512" fill="#0F5C6E"/>
+  <g transform="translate(256 256) scale(0.72) translate(-256 -256)">
+    <rect x="116" y="108" width="280" height="296" rx="28" fill="#FFFFFF"/>
+    <rect x="116" y="108" width="54" height="296" rx="14" fill="#0B4654"/>
+    <path d="M268 184h44v44h44v44h-44v44h-44v-44h-44v-44h44z" fill="#0F5C6E"/>
+  </g>
+</svg>
