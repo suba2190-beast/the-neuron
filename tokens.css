@@ -1,0 +1,226 @@
+/* The Neuron — design tokens
+   Direction A, Calm clinical, final. For the build bot (The Neuron build).
+   Contrast ratios are WCAG 2.x. Text needs 4.5:1 (AA); control boundaries, focus ring and
+   state indicators need 3:1 (1.4.11). Full table: contrast-final.md.
+*/
+
+:root {
+  /* ---------- Colour: primitives ---------- */
+  --n-bg: #F5F8F7;
+  --n-surface: #FFFFFF;
+  --n-surface-alt: #EDF3F1;
+  --n-ink: #142622;
+  --n-ink-secondary: #3B524C;
+  --n-ink-muted: #4D635D;
+  --n-line: #CFDCD7;          /* decorative dividers only */
+  --n-line-strong: #9FB8B0;   /* decorative emphasis only; 2.11:1 on white, do not use for control borders */
+  --n-control-line: #6F8C84;  /* input, button, choice and toggle boundaries */
+  --n-teal: #0E665E;
+  --n-teal-hover: #0A4F49;
+  --n-teal-soft: #DFEFEA;
+  --n-teal-soft-ink: #0B504A;
+  --n-sand: #FDF6E9;
+  --n-sand-line: #DEC596;
+  --n-sand-ink: #5B3E07;
+  --n-sand-badge: #F5E4C3;
+  --n-warn-bg: #FCEEE7;
+  --n-warn-line: #E5B49A;
+  --n-warn-ink: #8C3306;
+  --n-danger-bg: #FDECEC;
+  --n-danger-ink: #9B1C1C;
+  --n-info-bg: #EBF0F7;
+  --n-info-ink: #2D4263;
+  --n-success-bg: #E6F4EC;
+  --n-success-ink: #145A32;
+
+  /* ---------- Colour: semantic ---------- */
+  --color-background: var(--n-bg);
+  --color-surface: var(--n-surface);
+  --color-surface-alt: var(--n-surface-alt);
+  --color-text: var(--n-ink);
+  --color-text-secondary: var(--n-ink-secondary);
+  --color-text-muted: var(--n-ink-muted);
+  --color-text-on-accent: #FFFFFF;
+  --color-border: var(--n-line);
+  --color-border-control: var(--n-control-line);
+  --color-accent: var(--n-teal);
+  --color-accent-hover: var(--n-teal-hover);
+  --color-accent-soft: var(--n-teal-soft);
+  --color-accent-soft-text: var(--n-teal-soft-ink);
+
+  /* Personal notes: sand. Always labelled "Personal note". Never styled like published guidance. */
+  --color-note-bg: var(--n-sand);
+  --color-note-border: var(--n-sand-line);
+  --color-note-text: var(--n-sand-ink);
+  --color-note-badge-bg: var(--n-sand-badge);
+  --color-note-badge-text: var(--n-sand-ink);
+
+  /* Published guidance: neutral surface with a green "Approved" badge. */
+  --color-guidance-bg: var(--n-surface);
+  --color-guidance-badge-bg: var(--n-success-bg);
+  --color-guidance-badge-text: var(--n-success-ink);
+
+  /* Warning / out of date */
+  --color-warning-bg: var(--n-warn-bg);
+  --color-warning-border: var(--n-warn-line);
+  --color-warning-text: var(--n-warn-ink);
+
+  /* Reject / destructive */
+  --color-danger-bg: var(--n-danger-bg);
+  --color-danger-text: var(--n-danger-ink);
+
+  /* Informational: source type, "Sample content" (dev only) */
+  --color-info-bg: var(--n-info-bg);
+  --color-info-text: var(--n-info-ink);
+
+  /* Success */
+  --color-success-bg: var(--n-success-bg);
+  --color-success-text: var(--n-success-ink);
+
+  /* Focus ring */
+  --color-focus-ring: var(--n-teal);
+  --focus-ring-width: 3px;
+  --focus-ring-offset: 2px;
+
+  /* Scrim behind the Android capture sheet */
+  --color-scrim: rgba(20, 38, 34, 0.46);
+
+  /* ---------- Contrast pairings ----------
+     Text on surfaces
+     text #142622 on surface #FFFFFF ................ 15.79:1
+     text #142622 on background #F5F8F7 ............. 14.78:1
+     text-secondary #3B524C on surface .............. 8.41:1
+     text-secondary #3B524C on background ........... 7.87:1
+     text-secondary #3B524C on surface-alt #EDF3F1 .. 7.48:1  ("This device only", Android nav labels)
+     text-muted #4D635D on surface .................. 6.44:1
+     text-muted #4D635D on background ............... 6.03:1
+     text-muted #4D635D on surface-alt .............. 5.74:1  (lowest text pairing)
+     accent #0E665E on surface ...................... 6.82:1  (links, footer actions)
+     accent #0E665E on background ................... 6.38:1
+     on-accent #FFFFFF on accent #0E665E ............ 6.82:1  (primary buttons, FAB)
+     accent-soft-text #0B504A on accent-soft #DFEFEA  7.82:1  (active nav pill)
+     Personal note
+     note-text #5B3E07 on note-bg #FDF6E9 ........... 9.14:1
+     note badge #5B3E07 on #F5E4C3 .................. 7.85:1
+     Published guidance / success
+     success-text #145A32 on success-bg #E6F4EC ..... 7.29:1  (Approved badge, revealed answer)
+     Warning / out of date
+     warning-text #8C3306 on warning-bg #FCEEE7 ..... 7.15:1  (out-of-date badge)
+     Danger
+     danger-text #9B1C1C on danger-bg #FDECEC ....... 7.14:1  (Reject, Again)
+     Info
+     info-text #2D4263 on info-bg #EBF0F7 ........... 8.86:1  (source type, Sample content)
+     Non-text (3:1)
+     focus ring #0E665E on surface .................. 6.82:1
+     focus ring #0E665E on background ............... 6.38:1
+     control border #6F8C84 on surface .............. 3.65:1
+     control border #6F8C84 on background ........... 3.41:1
+     control border #6F8C84 on surface-alt .......... 3.24:1
+     toggle knob #FFFFFF on off track #6F8C84 ....... 3.65:1
+     Decorative divider #CFDCD7 on surface .......... 1.41:1  (not a control boundary; exempt)
+  */
+
+  /* ---------- Type ---------- */
+  --font-family-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-family-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --font-size-xs: 0.78125rem;  /* 12.5px badges, Sample content */
+  --font-size-sm: 0.875rem;    /* 14px meta, locators secondary */
+  --font-size-md: 0.9375rem;   /* 15px nav, secondary rows */
+  --font-size-base: 1.0625rem; /* 17px body */
+  --font-size-lg: 1.1875rem;   /* 19px lead, row titles */
+  --font-size-xl: 1.375rem;    /* 22px section heading */
+  --font-size-2xl: 1.625rem;   /* 26px card question */
+  --font-size-3xl: 2.125rem;   /* 34px phone page title */
+  --font-size-4xl: 2.5rem;     /* 40px desktop page title */
+
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+
+  --line-height-tight: 1.2;    /* page titles */
+  --line-height-snug: 1.35;    /* headings, questions */
+  --line-height-normal: 1.6;   /* body */
+  --line-height-relaxed: 1.7;  /* long reading */
+
+  --letter-spacing-eyebrow: 0.08em;
+
+  /* ---------- Spacing (4px base) ---------- */
+  --space-0: 0;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* ---------- Radii ---------- */
+  --radius-sm: 8px;
+  --radius-md: 12px;    /* buttons, fields */
+  --radius-lg: 18px;    /* panels, search */
+  --radius-xl: 22px;    /* study card */
+  --radius-sheet: 28px; /* Android bottom sheet top corners */
+  --radius-pill: 999px;
+
+  /* ---------- Shadows ---------- */
+  --shadow-sm: 0 1px 2px rgba(20, 38, 34, 0.05), 0 4px 12px rgba(20, 38, 34, 0.03);
+  --shadow-fab: 0 4px 12px rgba(20, 38, 34, 0.22);
+  --shadow-sheet: 0 -6px 24px rgba(20, 38, 34, 0.18);
+  --shadow-toast: 0 6px 20px rgba(20, 38, 34, 0.16);
+
+  /* ---------- Breakpoints ---------- */
+  --breakpoint-phone: 0px;      /* Android phone, 360–599px (A) */
+  --breakpoint-tablet: 600px;   /* 600–1023px (A) */
+  --breakpoint-desktop: 1024px; /* 1024px and up; designs drawn at 1440px */
+
+  /* ---------- Layout ---------- */
+  --layout-desktop-width: 1440px;
+  --layout-content-max: 1120px;
+  --layout-reading-max: 760px;
+  --layout-margin-notes: 320px;
+  --layout-header-height: 76px;
+  --layout-phone-width: 390px;
+  --layout-android-status-bar: 32px;
+  --layout-android-app-bar: 56px;
+  --layout-android-bottom-nav: 80px;
+  --layout-android-gesture-bar: 24px;
+  --tap-target-min: 48px;       /* Android; desktop controls are at least 40px tall (A) */
+  --fab-size: 56px;
+
+  /* ---------- Motion ---------- */
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-sheet: 280ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 1, 1);
+
+  /* ---------- Z-index ---------- */
+  --z-base: 0;
+  --z-sticky-header: 10;
+  --z-footer-status: 10;
+  --z-fab: 20;
+  --z-bottom-nav: 20;
+  --z-scrim: 30;
+  --z-bottom-sheet: 40;
+  --z-dropdown: 50;
+  --z-toast: 60;
+  --z-dialog: 70;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-sheet: 0ms;
+  }
+}
+
+:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}

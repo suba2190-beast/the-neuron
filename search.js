@@ -1,5 +1,5 @@
-// Local-only fast keyword search across topics, sources, URLs, and notes.
-// Zero network calls, zero AI. Safe HTML escaping before highlight marks.
+// Local-only fast keyword search across topics, sources (all types, locators, tags), notes, and glossary.
+// Zero network calls. Safe HTML escaping before highlight marks.
 
 export function escapeHtml(str) {
   return String(str ?? "")
@@ -8,6 +8,14 @@ export function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+export function tokenize(query) {
+  return String(query || "")
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length > 0);
 }
 
 export function highlightMatches(text, query) {
@@ -21,132 +29,132 @@ export function highlightMatches(text, query) {
   return safe.replace(re, "<mark>$1</mark>");
 }
 
-export function tokenize(query) {
-  return String(query || "")
-    .toLowerCase()
-    .trim()
-    .split(/\s+/)
-    .filter((t) => t.length > 0);
+// Expand query using glossary terms, abbreviations, and synonyms (FR-04, FR-16, FR-17)
+export function expandWithGlossary(query, glossary = []) {
+  const qLower = String(query || "").toLowerCase().trim();
+  const baseTokens = tokenize(query);
+  const expandedTerms = new Set();
+  const matchedTopicIds = new Set();
+
+  for (const g of glossary) {
+    const forms = [g.term, g.abbreviation, ...(g.synonyms || [])]
+      .map((s) => String(s || "").toLowerCase().trim())
+      .filter(Boolean);
+    const hit = forms.some((f) => f === qLower || baseTokens.includes(f) || (f.length >= 3 && qLower.includes(f)));
+    if (hit) {
+      for (const f of forms) {
+        if (f !== qLower) expandedTerms.add(f);
+      }
+      for (const tid of (g.topicIds || [])) matchedTopicIds.add(tid);
+    }
+  }
+  return {
+    baseTokens,
+    expandedTerms: Array.from(expandedTerms),
+    matchedTopicIds
+  };
 }
 
-function scoreText(haystack, tokens, weight = 1) {
-  const lower = String(haystack || "").toLowerCase();
-  let score = 0;
-  for (const tok of tokens) {
-    const idx = lower.indexOf(tok);
-    if (idx === -1) return 0; // require all tokens to match across the combined item
-    score += (idx === 0 ? 3 : 1) * weight;
-  }
-  return score;
-}
+export function runSearch(query, data, filters = {}) {
+  const { topics = [], sources = [], notes = [], glossary = [] } = data;
+  const { baseTokens, expandedTerms, matchedTopicIds } = expandWithGlossary(query, glossary);
+  const hasQuery = baseTokens.length > 0;
 
-export function runSearch(query, { topics, sources, notes }) {
-  const tokens = tokenize(query);
-  if (tokens.length === 0) {
-    return { query: "", topics: [], sources: [], notes: [], total: 0 };
-  }
+  const activeTopics = topics.filter((t) => !t.deletedAt);
+  const topicMap = new Map(activeTopics.map((t) => [t.id, t]));
 
-  const topicMap = new Map(topics.map((t) => [t.id, t]));
+  const activeNotes = notes.filter((n) => !n.deletedAt);
   const notesBySource = new Map();
-  for (const n of notes) {
+  for (const n of activeNotes) {
     if (n.sourceId) {
       if (!notesBySource.has(n.sourceId)) notesBySource.set(n.sourceId, []);
       notesBySource.get(n.sourceId).push(n);
     }
   }
 
-  const matchedTopics = [];
-  for (const t of topics) {
-    const combined = (t.name + " " + (t.description || "")).toLowerCase();
-    if (tokens.every((tok) => combined.includes(tok))) {
-      const score = scoreText(t.name, tokens, 4) + (combined.includes(tokens.join(" ")) ? 5 : 1);
-      matchedTopics.push({ item: t, score });
-    }
+  function matchesQuery(haystack, topicIds = []) {
+    if (!hasQuery) return true;
+    const lower = haystack.toLowerCase();
+    if (baseTokens.every((tok) => lower.includes(tok))) return true;
+    if (expandedTerms.some((term) => lower.includes(term))) return true;
+    if (topicIds.some((tid) => matchedTopicIds.has(tid))) return true;
+    return false;
   }
-  matchedTopics.sort((a, b) => b.score - a.score);
 
+  // Filter sources
+  const statusFilter = filters.status || "approved"; // approved | saved_for_later | out_of_date | trashed | all
   const matchedSources = [];
   for (const s of sources) {
-    const topicNames = (s.topicIds || [])
-      .map((id) => topicMap.get(id)?.name || "")
-      .join(" ");
-    const sourceNotesText = (notesBySource.get(s.id) || [])
-      .map((n) => n.text)
-      .join(" ");
-    const combined = [s.title, s.url, s.publisher, topicNames, sourceNotesText].join(" ").toLowerCase();
-    if (tokens.every((tok) => combined.includes(tok))) {
-      let score = 1;
-      const titleLower = s.title.toLowerCase();
-      const urlLower = s.url.toLowerCase();
-      for (const tok of tokens) {
-        if (titleLower.includes(tok)) score += 6;
-        if (topicNames.toLowerCase().includes(tok)) score += 4;
-        if (urlLower.includes(tok)) score += 3;
-        if (sourceNotesText.toLowerCase().includes(tok)) score += 2;
-      }
-      matchedSources.push({
-        item: s,
-        score,
-        matchedInNotes: tokens.some((tok) => sourceNotesText.toLowerCase().includes(tok))
-      });
+    if (statusFilter === "trashed") {
+      if (!s.deletedAt) continue;
+    } else {
+      if (s.deletedAt) continue;
+      if (statusFilter === "approved" && s.approvalState !== "approved") continue;
+      if (statusFilter === "saved_for_later" && s.status !== "inbox") continue;
+      if (statusFilter === "out_of_date" && s.staleState === "none") continue;
     }
+    if (filters.topicId && !(s.topicIds || []).includes(filters.topicId)) continue;
+    if (filters.type && s.type !== filters.type) continue;
+    if (filters.readingState && s.readingState !== filters.readingState) continue;
+    if (filters.date && s.publicationDate !== filters.date && !(s.retrievedAt || "").startsWith(filters.date)) continue;
+
+    const topicNames = (s.topicIds || []).map((id) => topicMap.get(id)?.name || "").join(" ");
+    const locatorText = (s.locators || []).map((l) => l.value + " " + (l.label || "")).join(" ");
+    const bookText = s.book ? [s.book.author, s.book.edition, s.book.chapter, s.book.page].join(" ") : "";
+    const tagText = (s.tags || []).join(" ");
+    const srcNotes = (notesBySource.get(s.id) || []).map((n) => n.text).join(" ");
+    const combined = [s.title, s.url, s.publisher, s.authors, topicNames, locatorText, bookText, tagText, srcNotes, s.image?.description || ""].join(" ");
+
+    if (!matchesQuery(combined, s.topicIds || [])) continue;
+
+    let score = 1;
+    const titleLower = (s.title || "").toLowerCase();
+    if (hasQuery && baseTokens.every((t) => titleLower.includes(t))) score += 10;
+    if (s.jurisdiction === "AU") score += 2;
+    if (s.staleState && s.staleState !== "none") score -= 1;
+    matchedSources.push({ item: s, score });
   }
   matchedSources.sort((a, b) => b.score - a.score);
 
+  const matchedTopics = [];
+  if (hasQuery && statusFilter !== "trashed") {
+    for (const t of activeTopics) {
+      const combined = t.name + " " + (t.description || "");
+      if (matchesQuery(combined, [t.id])) {
+        matchedTopics.push({ item: t, score: t.name.toLowerCase().includes(baseTokens[0]) ? 10 : 3 });
+      }
+    }
+    matchedTopics.sort((a, b) => b.score - a.score);
+  }
+
   const matchedNotes = [];
-  for (const n of notes) {
-    const combined = n.text.toLowerCase();
-    if (tokens.every((tok) => combined.includes(tok))) {
-      matchedNotes.push({ item: n, score: combined.includes(tokens.join(" ")) ? 5 : 2 });
+  if (hasQuery && statusFilter !== "trashed") {
+    for (const n of activeNotes) {
+      if (filters.topicId && n.topicId !== filters.topicId) continue;
+      if (matchesQuery(n.text, n.topicId ? [n.topicId] : [])) {
+        matchedNotes.push({ item: n, score: 5 });
+      }
     }
   }
-  matchedNotes.sort((a, b) => b.score - a.score);
+
+  // Direct glossary search (FR-16, Stage 1 condition 6)
+  const matchedGlossary = [];
+  if (hasQuery && statusFilter !== "trashed") {
+    for (const g of glossary) {
+      const combined = [g.term, g.abbreviation, ...(g.synonyms || []), g.definition].join(" ");
+      if (matchesQuery(combined, g.topicIds || [])) {
+        matchedGlossary.push({ item: g, score: 6 });
+      }
+    }
+  }
 
   return {
-    query: query.trim(),
+    query,
+    expandedTerms,
     topics: matchedTopics.map((x) => x.item),
-    sources: matchedSources,
+    sources: matchedSources.map((x) => x.item),
     notes: matchedNotes.map((x) => x.item),
-    total: matchedTopics.length + matchedSources.length + matchedNotes.length
-  };
-}
-
-// Parse Android share_target GET params (?title=...&text=...&url=...)
-// Android apps frequently put the URL inside "text" instead of "url".
-export function parseShareTargetParams(searchString) {
-  const params = new URLSearchParams(searchString || "");
-  const rawUrl = (params.get("url") || "").trim();
-  const rawTitle = (params.get("title") || "").trim();
-  const rawText = (params.get("text") || "").trim();
-
-  if (!rawUrl && !rawTitle && !rawText) return null;
-
-  let extractedUrl = "";
-  let remainingText = rawText;
-
-  const urlRegex = /https?:\/\/[^\s<>"'\)\]]+/i;
-  if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
-    extractedUrl = rawUrl;
-  } else if (rawText) {
-    const match = rawText.match(urlRegex);
-    if (match) {
-      extractedUrl = match[0].replace(/[.,;!?]+$/, "");
-      remainingText = rawText.replace(match[0], "").trim();
-    }
-  }
-
-  let title = rawTitle;
-  let note = "";
-  if (!title && remainingText && remainingText.length <= 120) {
-    title = remainingText;
-  } else if (remainingText && remainingText !== title) {
-    note = remainingText;
-  }
-
-  return {
-    url: extractedUrl,
-    title,
-    note,
-    raw: { url: rawUrl, title: rawTitle, text: rawText }
+    glossary: matchedGlossary.map((x) => x.item),
+    total: matchedTopics.length + matchedSources.length + matchedNotes.length + matchedGlossary.length
   };
 }
