@@ -161,3 +161,24 @@ body.study-session-active .main-wrap { padding-bottom: calc(var(--space-8) + env
   .desktop-only,
   .desktop-nav { display: none !important; }
 }
+
+/* L6-2: keep scrollable content clear of the floating Save button and hide it on screens with their own Save action */
+@media (max-width: 1023px) {
+  .main-wrap {
+    padding-bottom: calc(var(--layout-android-bottom-nav) + var(--fab-size) + var(--space-4) * 3 + env(safe-area-inset-bottom, 0px));
+  }
+  .app-footer {
+    padding-bottom: calc(var(--fab-size) + var(--space-4));
+    margin-bottom: calc(var(--layout-android-bottom-nav) + var(--space-4) + env(safe-area-inset-bottom, 0px));
+  }
+  html { scroll-padding-bottom: calc(var(--layout-android-bottom-nav) + var(--fab-size) + var(--space-4) * 2 + env(safe-area-inset-bottom, 0px)); }
+  body.page-no-fab .mobile-fab,
+  body:has(#view-root #capture-form) .mobile-fab,
+  body:has(#view-root #src-meta-form) .mobile-fab,
+  body:has(#view-root .edit-loc-form) .mobile-fab,
+  body:has(#view-root .edit-note-form) .mobile-fab,
+  body:has(#view-root #study-item-form) .mobile-fab,
+  body:has(#sheet-root:not([hidden])) .mobile-fab {
+    display: none !important;
+  }
+}
