@@ -9,6 +9,7 @@ import {
 } from "./db.js?v=2";
 import { isRestrictedSource, detectPatientDataWarning, buildVideoTimestampUrl } from "./restricted.js";
 import { escapeHtml } from "./search.js?v=2";
+import { icon } from "./icons.js?v=2";
 
 function formatBytes(b) {
   if (!b || b <= 0) return "0 B";
@@ -131,8 +132,8 @@ export function renderLibraryView(root, state, ctx) {
                   <span class="row-actions">
                     <span class="badge badge-info">${chCount} source${chCount === 1 ? "" : "s"}</span>
                     ${editMode ? `
-                      <button type="button" class="btn btn-sm" data-move-up="${escapeHtml(ch.id)}" ${idx === 0 ? "disabled" : ""} aria-label="Move chapter up">↑</button>
-                      <button type="button" class="btn btn-sm" data-move-down="${escapeHtml(ch.id)}" ${idx === topLevel.length - 1 ? "disabled" : ""} aria-label="Move chapter down">↓</button>
+                      <button type="button" class="btn btn-sm" data-move-up="${escapeHtml(ch.id)}" ${idx === 0 ? "disabled" : ""} aria-label="Move chapter up">${icon("arrow-up", { size: 15 })}</button>
+                      <button type="button" class="btn btn-sm" data-move-down="${escapeHtml(ch.id)}" ${idx === topLevel.length - 1 ? "disabled" : ""} aria-label="Move chapter down">${icon("arrow-down", { size: 15 })}</button>
                       <button type="button" class="btn btn-sm" data-start-edit="${escapeHtml(ch.id)}">Edit</button>
                       <button type="button" class="btn btn-sm btn-danger" data-del-topic="${escapeHtml(ch.id)}">Delete</button>
                     ` : ""}
@@ -146,8 +147,8 @@ export function renderLibraryView(root, state, ctx) {
                     <span class="row-actions">
                       <a href="#/topic/${encodeURIComponent(c.id)}" class="btn btn-sm">${escapeHtml(c.name)}</a>
                       ${editMode ? `
-                        <button type="button" class="btn btn-sm" data-move-child-up="${escapeHtml(ch.id)}::${escapeHtml(c.id)}" ${cidx === 0 ? "disabled" : ""} aria-label="Move subtopic up">↑</button>
-                        <button type="button" class="btn btn-sm btn-danger" data-del-topic="${escapeHtml(c.id)}" aria-label="Delete subtopic">×</button>
+                        <button type="button" class="btn btn-sm" data-move-child-up="${escapeHtml(ch.id)}::${escapeHtml(c.id)}" ${cidx === 0 ? "disabled" : ""} aria-label="Move subtopic up">${icon("arrow-up", { size: 15 })}</button>
+                        <button type="button" class="btn btn-sm btn-danger" data-del-topic="${escapeHtml(c.id)}" aria-label="Delete subtopic">${icon("x", { size: 15 })}</button>
                       ` : ""}
                     </span>
                   `).join("")}
@@ -235,7 +236,8 @@ export function renderSourceDetailView(root, sourceId, state, ctx) {
     const linkedTopics = activeTopics.filter((t) => (s.topicIds || []).includes(t.id));
     const notes = state.notes.filter((n) => !n.deletedAt && n.sourceId === s.id);
     const att = s.attachmentId ? state.attachments.find((a) => a.id === s.attachmentId) : null;
-    const hasLocalPdf = Boolean(att && !att.missingOnDevice);
+    const hasLocalPdf = Boolean(att && !att.missingOnDevice && !att.demoPlaceholder);
+    const isDemoPdf = Boolean(att && att.demoPlaceholder);
     const history = state.reviewLog.filter((l) => l.sourceId === s.id).sort((a, b) => (b.at || "").localeCompare(a.at || ""));
     const restricted = isRestrictedSource(s);
     let openUrl = s.url || "";
@@ -260,7 +262,7 @@ export function renderSourceDetailView(root, sourceId, state, ctx) {
         </div>
         <div class="row-actions">
           ${s.type === "pdf" && hasLocalPdf ? `<button type="button" class="btn btn-primary" data-open-pdf="${escapeHtml(s.attachmentId)}">Open PDF</button>` : ""}
-          ${openUrl ? `<a href="${escapeHtml(openUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">Open original ↗</a>` : ""}
+          ${openUrl ? `<a href="${escapeHtml(openUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">Open original ${icon("external-link", { size: 15 })}</a>` : ""}
           <button type="button" class="btn" id="src-edit-toggle">${editingMeta ? "Cancel edit" : "Edit metadata"}</button>
           <button type="button" class="btn btn-danger" id="src-trash-btn">Move to Trash</button>
         </div>
@@ -332,13 +334,13 @@ export function renderSourceDetailView(root, sourceId, state, ctx) {
               ${s.book ? `<p><strong>Book:</strong> ${escapeHtml([s.book.author, s.book.edition, s.book.chapter, s.book.page].filter(Boolean).join(" · "))}</p>` : ""}
               ${s.type === "pdf" ? `
                 <div class="card card-alt">
-                  <p style="margin:0 0 8px;"><strong>Local PDF:</strong> ${hasLocalPdf ? escapeHtml(att.fileName + " (" + formatBytes(att.size) + ")") : ("File not on this device" + (att?.fileName ? " (" + escapeHtml(att.fileName) + ")" : ""))}</p>
-                  ${!hasLocalPdf && s.fileHash ? `
+                  <p style="margin:0 0 8px;"><strong>Local PDF:</strong> ${isDemoPdf ? "Demo — file not included (" + escapeHtml(att.fileName) + ")" : (hasLocalPdf ? escapeHtml(att.fileName + " (" + formatBytes(att.size) + ")") : ("File not on this device" + (att?.fileName ? " (" + escapeHtml(att.fileName) + ")" : "")))}</p>
+                  ${!hasLocalPdf && !isDemoPdf && s.fileHash ? `
                     <label for="reattach-pdf">Re-attach PDF matching hash ${escapeHtml(s.fileHash.slice(0, 12))}…</label>
                     <input id="reattach-pdf" type="file" accept="application/pdf,.pdf" class="input" style="margin-top:6px;">
                   ` : ""}
                 </div>` : ""}
-              ${s.type === "image" ? `<div class="image-placeholder"><span>[Image link]</span><span>${escapeHtml(s.image?.description || "External link only — remote images are never loaded.")}</span></div>` : ""}
+              ${s.type === "image" ? `<div class="image-placeholder">${icon("image", { size: 18 })}<span>${escapeHtml(s.image?.description || "External link only — remote images are never loaded.")}</span></div>` : ""}
               ${s.excerpt?.text && !restricted ? `<blockquote class="card card-alt" style="margin:12px 0;"><strong>Permitted excerpt:</strong> ${escapeHtml(s.excerpt.text)}</blockquote>` : ""}
               <p><strong>Topics:</strong> ${linkedTopics.length > 0 ? linkedTopics.map((t) => '<a href="#/topic/' + encodeURIComponent(t.id) + '" class="btn btn-sm">' + escapeHtml(t.name) + '</a>').join(" ") : "Saved for later"}</p>
               ${(s.tags || []).length > 0 ? '<p><strong>Tags:</strong> ' + s.tags.map((t) => '<span class="badge badge-info">' + escapeHtml(t) + '</span>').join(" ") + '</p>' : ""}
@@ -356,7 +358,7 @@ export function renderSourceDetailView(root, sourceId, state, ctx) {
                 </form>
               ` : `
                 <div class="row-actions" style="justify-content:space-between;margin-bottom:8px;">
-                  <span><span class="badge badge-info">${escapeHtml(l.kind)}</span> <span class="locator-pill">${escapeHtml(l.value)}</span></span>
+                  <span><span class="badge badge-info">${escapeHtml(l.label === "Demo timestamp" ? l.label : l.kind)}</span> <span class="locator-pill">${escapeHtml(l.value)}</span></span>
                   <div class="row-actions">
                     <button type="button" class="btn btn-sm" data-edit-loc="${escapeHtml(l.id)}">Edit</button>
                     <button type="button" class="btn btn-sm btn-danger" data-del-loc="${escapeHtml(l.id)}">Remove</button>
@@ -593,7 +595,7 @@ export function renderGlossaryView(root, state, ctx) {
     root.innerHTML = `
       <div class="page-header">
         <div>
-          <p class="page-eyebrow"><a href="#/library" class="footer-link">Library</a> › Glossary</p>
+          <p class="page-eyebrow"><a href="#/library" class="footer-link">Library</a> ${icon("chevron-right", { size: 14 })} Glossary</p>
           <h1 class="page-title">Glossary &amp; synonyms</h1>
           <p class="page-lead">Abbreviations and synonyms expand universal search automatically.</p>
         </div>
@@ -647,7 +649,7 @@ export function renderGlossaryView(root, state, ctx) {
               </span>
             </div>
             ${g.definition ? '<p class="muted" style="margin:6px 0 0;">' + escapeHtml(g.definition) + '</p>' : ""}
-            ${(g.topicIds || []).length > 0 ? '<p style="margin:8px 0 0;">' + g.topicIds.map((tid) => topicMap.get(tid) ? '<a href="#/topic/' + encodeURIComponent(tid) + '" class="footer-link">→ ' + escapeHtml(topicMap.get(tid).name) + '</a>' : '').join(" ") + '</p>' : ""}
+            ${(g.topicIds || []).length > 0 ? '<p style="margin:8px 0 0;">' + g.topicIds.map((tid) => topicMap.get(tid) ? '<a href="#/topic/' + encodeURIComponent(tid) + '" class="footer-link">' + icon("arrow-right", { size: 14 }) + ' ' + escapeHtml(topicMap.get(tid).name) + '</a>' : '').join(" ") + '</p>' : ""}
           </div>
         `).join("")}
       </div>
@@ -702,7 +704,7 @@ export function renderRelationshipsView(root, state, ctx) {
     root.innerHTML = `
       <div class="page-header">
         <div>
-          <p class="page-eyebrow"><a href="#/library" class="footer-link">Library</a> › Relationships</p>
+          <p class="page-eyebrow"><a href="#/library" class="footer-link">Library</a> ${icon("chevron-right", { size: 14 })} Relationships</p>
           <h1 class="page-title">Relationship list</h1>
           <p class="page-lead">Accessible list of linked topics and shared sources. Removing a relationship never deletes the topic or source.</p>
         </div>
@@ -729,7 +731,7 @@ export function renderRelationshipsView(root, state, ctx) {
       <div class="item-list" style="margin-bottom:var(--space-6);">
         ${state.relations.length === 0 ? '<div class="card"><p class="muted" style="margin:0;">No custom relationships yet.</p></div>' : state.relations.map((r) => `
           <div class="card row-actions" style="justify-content:space-between;">
-            <span><strong>${escapeHtml(itemLabel(r.fromType, r.fromId))}</strong> → <span class="badge badge-info">${escapeHtml(String(r.kind || "related").replace(/_/g, " "))}</span> → <strong>${escapeHtml(itemLabel(r.toType, r.toId))}</strong></span>
+            <span><strong>${escapeHtml(itemLabel(r.fromType, r.fromId))}</strong> ${icon("arrow-right", { size: 14 })} <span class="badge badge-info">${escapeHtml(String(r.kind || "related").replace(/_/g, " "))}</span> ${icon("arrow-right", { size: 14 })} <strong>${escapeHtml(itemLabel(r.toType, r.toId))}</strong></span>
             <button type="button" class="btn btn-sm btn-danger" data-rel-del="${escapeHtml(r.id)}">Remove</button>
           </div>
         `).join("")}

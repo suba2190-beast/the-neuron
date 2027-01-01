@@ -7,8 +7,10 @@ import {
   purgeFromTrash, getAttachmentBlob, getStorageStatus, loadSampleLibrary, clearAllData,
   buildFullBackupPayload, buildLibraryBackupPayload, validateBackupPayload,
   previewBackupImport, restoreBackup, onDatabaseVersionChange, onDatabaseBlocked,
-  resetDbConnection
+  resetDbConnection,
+  isDemoMode, setDemoMode, shouldStartInDemoMode, resetDemoDatabase, removeLegacySampleItems,
 } from "./db.js?v=2";
+import { icon } from "./icons.js?v=2";
 import { buildVideoTimestampUrl, buildBookmarkletHref, detectPatientDataWarning } from "./restricted.js";
 import { runSearch, escapeHtml, highlightMatches } from "./search.js?v=2";
 import { parseShareTargetParams, renderCaptureView } from "./capture.js";
@@ -81,9 +83,14 @@ function updateShellIndicators() {
     el.hidden = reviewTotal === 0;
   }
 
-  const hasSample = Boolean(state.meta.sampleDataLoaded) || activeSources.some((s) => s.origin === "sample");
-  const sampleBadge = document.getElementById("sample-badge");
-  if (sampleBadge) sampleBadge.hidden = !hasSample;
+  const demoOn = isDemoMode();
+  const demoBanner = document.getElementById("demo-banner");
+  if (demoBanner) demoBanner.hidden = !demoOn;
+  const headerDemoBtn = document.getElementById("header-demo-btn");
+  if (headerDemoBtn) {
+    headerDemoBtn.setAttribute("aria-pressed", String(demoOn));
+    headerDemoBtn.textContent = demoOn ? "Demo: On" : "Demo mode";
+  }
 
   const footerBackup = document.getElementById("footer-backup-status");
   if (footerBackup) {
@@ -172,13 +179,20 @@ function renderSourceRow(s, query = "") {
   if (s.type === "video" && s.url) {
     const startSec = s.video?.startSec ?? s.locators?.find((l) => typeof l.startSec === "number")?.startSec ?? null;
     const deep = startSec !== null ? buildVideoTimestampUrl(s.url, startSec) : null;
-    openAction = `<a href="${escapeHtml(deep || s.url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">${deep ? "Open at timestamp ↗" : "Open video ↗"}</a>`;
+    openAction = `<a href="${escapeHtml(deep || s.url)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">${deep ? "Open at timestamp" : "Open video"} ${icon("external-link", { size: 15 })}</a>`;
   } else if (s.type === "pdf" && s.attachmentId) {
-    openAction = `<button type="button" class="btn btn-sm btn-primary" data-open-pdf="${escapeHtml(s.attachmentId)}">Open PDF</button>`;
+    const attMeta = state.attachments.find((a) => a.id === s.attachmentId);
+    if (attMeta && attMeta.demoPlaceholder) {
+      openAction = `<span class="badge badge-info">Demo — file not included</span>`;
+    } else if (attMeta && !attMeta.missingOnDevice) {
+      openAction = `<button type="button" class="btn btn-sm btn-primary" data-open-pdf="${escapeHtml(s.attachmentId)}">Open PDF</button>`;
+    } else {
+      openAction = `<span class="badge badge-warn">File not on this device</span>`;
+    }
   } else if (s.url) {
     const anchor = s.locators?.find((l) => l.kind === "anchor" && l.value.startsWith("#"))?.value || "";
     const href = anchor && !s.url.includes("#") ? s.url + anchor : s.url;
-    openAction = `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">Open original ↗</a>`;
+    openAction = `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary">Open original ${icon("external-link", { size: 15 })}</a>`;
   }
 
   return `
@@ -194,7 +208,7 @@ function renderSourceRow(s, query = "") {
       </div>
       <h3 class="source-title"><a href="#/source/${encodeURIComponent(s.id)}">${titleHtml}</a></h3>
       ${locText ? `<div><span class="locator-pill">${escapeHtml(locText)}</span></div>` : ""}
-      ${s.type === "image" ? `<div class="image-placeholder"><span aria-hidden="true">[Image link]</span><span>${escapeHtml(s.image?.description || "External link only — remote images are not loaded.")}</span></div>` : ""}
+      ${s.type === "image" ? `<div class="image-placeholder">${icon("image", { size: 18 })}<span>${escapeHtml(s.image?.description || "External link only — remote images are not loaded.")}</span></div>` : ""}
       ${isRestricted ? '<p class="field-hint" style="margin:0;">Text not stored; opens in your browser after login.</p>' : ""}
       <div class="source-actions">
         ${openAction}
@@ -299,7 +313,7 @@ function renderHome(root) {
     <section>
       <div class="row-actions" style="justify-content:space-between;margin-bottom:var(--space-3);">
         <h2 style="margin:0;">Recently saved</h2>
-        <a href="#/library" class="footer-link">Open library →</a>
+        <a href="#/library" class="footer-link">Open library ${icon("arrow-right", { size: 15 })}</a>
       </div>
       <div class="item-list">${recent.map((s) => renderSourceRow(s)).join("")}</div>
     </section>
@@ -366,7 +380,7 @@ function renderTopicDetail(root, topicId) {
   root.innerHTML = `
     <div class="page-header">
       <div>
-        <p class="page-eyebrow"><a href="#/library" class="footer-link">Library</a> › Topic detail</p>
+        <p class="page-eyebrow"><a href="#/library" class="footer-link">Library</a> ${icon("chevron-right", { size: 14 })} Topic detail</p>
         <h1 class="page-title">${escapeHtml(topic.name)}</h1>
         ${topic.description ? `<p class="page-lead">${escapeHtml(topic.description)}</p>` : ""}
       </div>
@@ -454,7 +468,7 @@ function renderSourceDetail(root, sourceId) {
       </div>
       <div class="row-actions">
         ${s.type === "pdf" && s.attachmentId ? `<button type="button" class="btn btn-primary" data-open-pdf="${escapeHtml(s.attachmentId)}">Open PDF</button>` : ""}
-        ${s.url ? `<a href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">Open original ↗</a>` : ""}
+        ${s.url ? `<a href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary">Open original ${icon("external-link", { size: 15 })}</a>` : ""}
         <button type="button" class="btn btn-danger" id="src-trash-btn">Move to Trash</button>
       </div>
     </div>
@@ -468,7 +482,7 @@ function renderSourceDetail(root, sourceId) {
         <p><strong>Access status:</strong> ${escapeHtml(s.accessStatus || "unknown")}</p>
         ${s.book ? `<p><strong>Book:</strong> ${escapeHtml([s.book.author, s.book.edition, s.book.chapter, s.book.page].filter(Boolean).join(" · "))}</p>` : ""}
         ${s.type === "pdf" ? `<p><strong>Local PDF:</strong> ${att ? escapeHtml(att.fileName + " (" + formatBytes(att.size) + ")") : "File not on this device — re-attach in Settings"}</p>` : ""}
-        ${s.type === "image" ? `<div class="image-placeholder"><span>[Image link]</span><span>${escapeHtml(s.image?.description || "External link only — remote images are never loaded.")}</span></div>` : ""}
+        ${s.type === "image" ? `<div class="image-placeholder">${icon("image", { size: 18 })}<span>${escapeHtml(s.image?.description || "External link only — remote images are never loaded.")}</span></div>` : ""}
         ${s.excerpt?.text ? `<blockquote class="card card-alt" style="margin:12px 0;"><strong>Permitted excerpt:</strong> ${escapeHtml(s.excerpt.text)}</blockquote>` : ""}
         <p><strong>Locators:</strong> ${(s.locators || []).length > 0 ? s.locators.map((l) => '<span class="locator-pill">' + escapeHtml(l.value) + '</span>').join(" ") : "None recorded"}</p>
         <p><strong>Topics:</strong> ${linkedTopics.length > 0 ? linkedTopics.map((t) => '<a href="#/topic/' + encodeURIComponent(t.id) + '" class="btn btn-sm">' + escapeHtml(t.name) + '</a>').join(" ") : "Saved for later (no topic yet)"}</p>
@@ -727,6 +741,15 @@ async function renderSettings(root) {
     </div>
 
     <div class="card">
+      <h2 style="margin-top:0;">Demo mode</h2>
+      <p>Demo mode uses a completely separate local database so you can explore realistic GP guidelines, notes, flashcards and review items without touching your real library.</p>
+      <div class="row-actions">
+        <button type="button" class="btn ${isDemoMode() ? "btn-primary" : ""}" id="settings-demo-toggle">${isDemoMode() ? "Switch off Demo mode" : "Turn Demo mode on"}</button>
+        <button type="button" class="btn" id="settings-demo-reset">Reset demo library</button>
+      </div>
+    </div>
+
+    <div class="card">
       <h2 style="margin-top:0;">Storage &amp; PDF limits</h2>
       <p><strong>Location:</strong> This device only (IndexedDB). No cloud sync.</p>
       <p><strong>PDFs stored:</strong> ${storage.pdfCount} file${storage.pdfCount === 1 ? "" : "s"} (${formatBytes(storage.totalPdfBytes)}) · Per-file limit: 100 MB · Total warning: 1 GB.</p>
@@ -737,17 +760,17 @@ async function renderSettings(root) {
 
     <div class="card">
       <h2 style="margin-top:0;">Export backup (plain JSON, not encrypted)</h2>
-      <p class="field-hint" style="margin-bottom:var(--space-3);">Both files are plain JSON and are not encrypted. Keep them in a private folder you control.</p>
+      ${isDemoMode() ? '<div class="card card-warn" id="demo-export-notice" role="status"><strong>Backup export is disabled in Demo mode</strong> so demo items never mix into your real backup. Switch off Demo mode to export your real library.</div>' : '<p class="field-hint" style="margin-bottom:var(--space-3);">Both files are plain JSON and are not encrypted. Keep them in a private folder you control.</p>'}
       <div class="grid-2">
         <div class="card card-alt">
           <h3 style="margin-top:0;">Full backup (includes PDFs)</h3>
           <p class="muted">Complete library, notes, locators, study history and local PDF files.</p>
-          <button type="button" class="btn btn-primary" id="export-full-btn">Export full backup</button>
+          <button type="button" class="btn btn-primary" id="export-full-btn" ${isDemoMode() ? "disabled" : ""}>Export full backup</button>
         </div>
         <div class="card card-alt">
           <h3 style="margin-top:0;">Library-only backup (no PDFs)</h3>
           <p class="muted">Small file without PDF bytes (incomplete for PDFs — lists file hashes to re-attach).</p>
-          <button type="button" class="btn" id="export-lib-btn">Export library-only backup</button>
+          <button type="button" class="btn" id="export-lib-btn" ${isDemoMode() ? "disabled" : ""}>Export library-only backup</button>
         </div>
       </div>
     </div>
@@ -785,11 +808,18 @@ async function renderSettings(root) {
       </div>
     </div>
 
+    ${!isDemoMode() && state.sources.some((s) => s.origin === "sample") ? `
+      <div class="card card-alt" id="legacy-sample-card">
+        <h2 style="margin-top:0;">Old sample items found</h2>
+        <p>Your real library still contains ${state.sources.filter((s) => s.origin === "sample").length} sample item(s) from an earlier version. Demo mode now lives in its own separate database. You can remove those old sample items without touching your own saved items.</p>
+        <button type="button" class="btn" id="settings-remove-legacy-sample">Remove old sample items</button>
+      </div>
+    ` : ""}
+
     <div class="card">
-      <h2 style="margin-top:0;">Sample library &amp; reset</h2>
+      <h2 style="margin-top:0;">Reset local data</h2>
       <div class="row-actions">
-        <button type="button" class="btn" id="settings-load-sample">Load sample library</button>
-        <button type="button" class="btn btn-danger" id="settings-clear-all">Clear all local data</button>
+        <button type="button" class="btn btn-danger" id="settings-clear-all">${isDemoMode() ? "Reset demo library" : "Clear all local data"}</button>
       </div>
     </div>
   `;
@@ -933,17 +963,38 @@ async function renderSettings(root) {
     renderSettings(root);
   }));
 
-  root.querySelector("#settings-load-sample")?.addEventListener("click", async () => {
-    await loadSampleLibrary();
+  root.querySelector("#settings-demo-toggle")?.addEventListener("click", async () => {
+    const next = !isDemoMode();
+    setDemoMode(next);
     await refreshState();
-    showToast("Sample library loaded.");
+    showToast(next ? "Demo mode switched on." : "Demo mode switched off — showing your real library.");
+    renderSettings(root);
+  });
+
+  root.querySelector("#settings-demo-reset")?.addEventListener("click", async () => {
+    await resetDemoDatabase();
+    await refreshState();
+    showToast("Demo library reset.");
+    renderSettings(root);
+  });
+
+  root.querySelector("#settings-remove-legacy-sample")?.addEventListener("click", async () => {
+    const res = await removeLegacySampleItems();
+    await refreshState();
+    showToast("Removed " + res.removedSources + " old sample item(s). Your real items are untouched.");
     renderSettings(root);
   });
 
   root.querySelector("#settings-clear-all")?.addEventListener("click", async () => {
-    await clearAllData({ keepStarterTopics: true });
-    await refreshState();
-    showToast("Local library cleared.");
+    if (isDemoMode()) {
+      await resetDemoDatabase();
+      await refreshState();
+      showToast("Demo library reset.");
+    } else {
+      await clearAllData({ keepStarterTopics: true });
+      await refreshState();
+      showToast("Local library cleared.");
+    }
     renderSettings(root);
   });
 }
@@ -952,7 +1003,7 @@ function renderGlossary(root) {
   setActiveNav("library");
   root.innerHTML = `
     <div class="page-header">
-      <div><p class="page-eyebrow">Library › Glossary</p><h1 class="page-title">Glossary &amp; synonyms</h1></div>
+      <div><p class="page-eyebrow">Library ${icon("chevron-right", { size: 14 })} Glossary</p><h1 class="page-title">Glossary &amp; synonyms</h1></div>
     </div>
     <div class="item-list">
       ${state.glossary.length === 0 ? '<div class="card"><p class="muted">No glossary entries yet.</p></div>' : state.glossary.map((g) => `
@@ -968,6 +1019,12 @@ function renderMore(root) {
   setActiveNav("more");
   root.innerHTML = `
     <div class="page-header"><div><p class="page-eyebrow">More</p><h1 class="page-title">All sections</h1></div></div>
+    <div class="card card-alt">
+      <div class="row-actions" style="justify-content:space-between;">
+        <span><strong>Demo mode:</strong> ${isDemoMode() ? "On (separate demo database)" : "Off (your real library)"}</span>
+        <button type="button" class="btn btn-sm ${isDemoMode() ? "btn-primary" : ""}" id="more-demo-toggle">${isDemoMode() ? "Switch off demo" : "Turn on demo"}</button>
+      </div>
+    </div>
     <div class="item-list">
       <a href="#/search" class="btn">Search library</a>
       <a href="#/ask" class="btn">Ask your library</a>
@@ -978,6 +1035,13 @@ function renderMore(root) {
       <a href="#/help" class="btn">Help &amp; setup</a>
     </div>
   `;
+  root.querySelector("#more-demo-toggle")?.addEventListener("click", async () => {
+    const next = !isDemoMode();
+    setDemoMode(next);
+    await refreshState();
+    showToast(next ? "Demo mode switched on." : "Demo mode switched off — showing your real library.");
+    renderMore(root);
+  });
 }
 
 function renderHelp(root) {
@@ -986,7 +1050,7 @@ function renderHelp(root) {
     <div class="page-header"><div><p class="page-eyebrow">Help</p><h1 class="page-title">Using The Neuron</h1></div></div>
     <div class="card">
       <h2 style="margin-top:0;">Saving from Android</h2>
-      <p>Install The Neuron from Chrome (Menu → Install app). Then tap Share on any webpage and pick The Neuron to save in 1 tap.</p>
+      <p>Install The Neuron from Chrome (Menu ${icon("arrow-right", { size: 14 })} Install app). Then tap Share on any webpage and pick The Neuron to save in 1 tap.</p>
       <h2>Moving data between phone and PC</h2>
       <p>All data stays on this device only. Export a JSON backup in Settings &amp; backup and import it on your other device using Merge.</p>
       <h2>Upgrading from the earlier version</h2>
@@ -1097,12 +1161,33 @@ async function boot() {
     await setMeta("settings", next);
     await refreshState();
   });
+  document.getElementById("header-demo-btn")?.addEventListener("click", async () => {
+    const next = !isDemoMode();
+    setDemoMode(next);
+    await refreshState();
+    showToast(next ? "Demo mode switched on." : "Demo mode switched off — showing your real library.");
+    renderRoute();
+  });
+  document.getElementById("demo-off-btn")?.addEventListener("click", async () => {
+    setDemoMode(false);
+    await refreshState();
+    showToast("Demo mode switched off — showing your real library.");
+    renderRoute();
+  });
+  document.getElementById("demo-reset-btn")?.addEventListener("click", async () => {
+    await resetDemoDatabase();
+    await refreshState();
+    showToast("Demo library reset.");
+    renderRoute();
+  });
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 
   try {
+    const startDemo = await shouldStartInDemoMode();
+    setDemoMode(startDemo, { persist: startDemo });
     await ensureReady();
     await refreshState();
   } catch (err) {

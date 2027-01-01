@@ -3,10 +3,54 @@
 // Trash + purge tombstones, and conflict-safe merge. Zero external network calls. No personal names.
 
 import { buildStarterTopics, buildStarterSourceInventory, buildSampleDataset } from "./sample-data.js?v=2";
+import { buildDemoDataset } from "./demo-data.js?v=2";
+
+export const DEMO_DATASET_VERSION = 2;
 import { isRestrictedSource, defaultAccessStatusForUrl, normalizeVideoBaseUrl } from "./restricted.js";
 
 export const DB_NAME = "the-neuron-v1";
+export const DEMO_DB_NAME = "the-neuron-demo";
 export const DB_VERSION = 2;
+const DEMO_PREF_KEY = "the-neuron-demo-mode";
+let activeDbMode = "real";
+let openDbInstance = null;
+
+export function isDemoMode() {
+  return activeDbMode === "demo";
+}
+
+export function getActiveDbName() {
+  return activeDbMode === "demo" ? DEMO_DB_NAME : DB_NAME;
+}
+
+export function setDemoMode(enabled, { persist = true } = {}) {
+  const next = enabled ? "demo" : "real";
+  if (persist && typeof localStorage !== "undefined") {
+    try { localStorage.setItem(DEMO_PREF_KEY, enabled ? "on" : "off"); } catch {}
+  }
+  if (activeDbMode === next) return;
+  if (openDbInstance) {
+    try { openDbInstance.close(); } catch {}
+    openDbInstance = null;
+  }
+  activeDbMode = next;
+  dbPromise = null;
+  readyPromise = null;
+}
+
+export async function shouldStartInDemoMode() {
+  let pref = null;
+  if (typeof localStorage !== "undefined") {
+    try { pref = localStorage.getItem(DEMO_PREF_KEY); } catch {}
+  }
+  if (pref === "off") return false;
+  if (pref === "on") return true;
+  // Brand-new install: initialize real DB (migrating Phase 1 if present) and check if empty
+  setDemoMode(false, { persist: false });
+  const real = await getAllData({ includeAttachmentBlobs: false });
+  const hasRealContent = real.sources.some((s) => !s.deletedAt) || real.notes.some((n) => !n.deletedAt);
+  return !hasRealContent;
+}
 export const BACKUP_SCHEMA = "the-neuron-backup";
 // Known exception (plan section 34.1): one-time Phase 1 migration constant only.
 export const LEGACY_PHASE1_DB_NAME = "hari-gp-second-brain-v1";
@@ -188,7 +232,7 @@ function createStores(db) {
 export function openDB() {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    const req = indexedDB.open(getActiveDbName(), DB_VERSION);
     req.onupgradeneeded = () => {
       createStores(req.result);
     };
@@ -199,6 +243,7 @@ export function openDB() {
     };
     req.onsuccess = () => {
       const db = req.result;
+      openDbInstance = db;
       db.onversionchange = () => {
         db.close();
         dbPromise = null;
@@ -350,6 +395,45 @@ export function ensureReady() {
       ]);
       const cMeta = {};
       for (const r of cMetaRows) cMeta[r.key] = r.value;
+      if (activeDbMode === "demo") {
+        // Stage 7b: demo databases seeded by the Stage 7 build (dataset v1) are re-seeded once with the
+        // corrected demo dataset. Only the separate demo database is touched; the real library is never opened here.
+        const staleDemoSeed = Boolean(cMeta.initialized) && cMeta.isDemoDb === true && cMeta.demoDatasetVersion !== DEMO_DATASET_VERSION;
+        if ((!cMeta.initialized && cSources.length === 0) || staleDemoSeed) {
+          const demo = buildDemoDataset();
+          tx = db.transaction(ALL_STORES, "readwrite");
+          if (staleDemoSeed) { for (const name of ALL_STORES) tx.objectStore(name).clear(); }
+          const now = new Date().toISOString();
+          for (const t of demo.topics) tx.objectStore("topics").put(t);
+          for (const s of demo.sources) tx.objectStore("sources").put(s);
+          for (const n of demo.notes) tx.objectStore("notes").put(n);
+          for (const a of demo.attachments) tx.objectStore("attachments").put(a);
+          for (const g of demo.glossary) tx.objectStore("glossary").put(g);
+          for (const r of demo.relations) tx.objectStore("relations").put(r);
+          for (const fc of demo.flashcards) tx.objectStore("flashcards").put(fc);
+          for (const q of demo.questions) tx.objectStore("questions").put(q);
+          for (const at of demo.attempts) tx.objectStore("attempts").put(at);
+          for (const se of demo.sessions) tx.objectStore("sessions").put(se);
+          for (const ri of demo.reviewItems) tx.objectStore("reviewItems").put(ri);
+          for (const rl of demo.reviewLog) tx.objectStore("reviewLog").put(rl);
+          for (const inv of demo.sourceInventory) tx.objectStore("sourceInventory").put(inv);
+          tx.objectStore("meta").put({ key: "initialized", value: true });
+          tx.objectStore("meta").put({ key: "schemaVersion", value: DB_VERSION });
+          tx.objectStore("meta").put({ key: "deviceId", value: "demo-device" });
+          tx.objectStore("meta").put({ key: "isDemoDb", value: true });
+          tx.objectStore("meta").put({ key: "syncWatermarks", value: {} });
+          tx.objectStore("meta").put({ key: "purgedIds", value: {} });
+          tx.objectStore("meta").put({
+            key: "settings",
+            value: { textSize: "default", focusMode: false, leitnerIntervals: [1, 3, 7, 16, 35], backupReminderDays: 7 }
+          });
+          tx.objectStore("meta").put({ key: "demoSeededAt", value: now });
+          tx.objectStore("meta").put({ key: "demoDatasetVersion", value: DEMO_DATASET_VERSION });
+          await txPromise(tx);
+        }
+        return db;
+      }
+
       const legacyData = (!cMeta.initialized && !cMeta.legacyMigrated && cTopics.length === 0 && cSources.length === 0)
         ? await readLegacyPhase1Database()
         : null;
@@ -1003,6 +1087,7 @@ function base64ToBlob(b64, mimeType = "application/pdf") {
 }
 
 export async function buildFullBackupPayload() {
+  if (isDemoMode()) throw new Error("Backup export is disabled in Demo mode. Switch off Demo mode to export your real library.");
   const data = await getAllData({ includeAttachmentBlobs: true });
   const now = new Date().toISOString();
   const attachments = [];
@@ -1046,6 +1131,7 @@ export async function buildFullBackupPayload() {
 }
 
 export async function buildLibraryBackupPayload() {
+  if (isDemoMode()) throw new Error("Backup export is disabled in Demo mode. Switch off Demo mode to export your real library.");
   const data = await getAllData({ includeAttachmentBlobs: false });
   const now = new Date().toISOString();
   const hasPdfs = data.attachments.length > 0 || data.sources.some((s) => !s.deletedAt && Boolean(s.attachmentId));
@@ -1887,4 +1973,65 @@ export async function proposeSourceRemoval(sourceId, reason = "") {
   });
   await txPromise(tx);
   return revItem;
+}
+
+export async function resetDemoDatabase() {
+  const wasDemo = isDemoMode();
+  setDemoMode(true, { persist: wasDemo });
+  const db = await openDB();
+  const tx = db.transaction(ALL_STORES, "readwrite");
+  try {
+    for (const name of ALL_STORES) tx.objectStore(name).clear();
+    const demo = buildDemoDataset();
+    const now = new Date().toISOString();
+    for (const t of demo.topics) tx.objectStore("topics").put(t);
+    for (const s of demo.sources) tx.objectStore("sources").put(s);
+    for (const n of demo.notes) tx.objectStore("notes").put(n);
+    for (const a of demo.attachments) tx.objectStore("attachments").put(a);
+    for (const g of demo.glossary) tx.objectStore("glossary").put(g);
+    for (const r of demo.relations) tx.objectStore("relations").put(r);
+    for (const fc of demo.flashcards) tx.objectStore("flashcards").put(fc);
+    for (const q of demo.questions) tx.objectStore("questions").put(q);
+    for (const at of demo.attempts) tx.objectStore("attempts").put(at);
+    for (const se of demo.sessions) tx.objectStore("sessions").put(se);
+    for (const ri of demo.reviewItems) tx.objectStore("reviewItems").put(ri);
+    for (const rl of demo.reviewLog) tx.objectStore("reviewLog").put(rl);
+    for (const inv of demo.sourceInventory) tx.objectStore("sourceInventory").put(inv);
+    tx.objectStore("meta").put({ key: "initialized", value: true });
+    tx.objectStore("meta").put({ key: "schemaVersion", value: DB_VERSION });
+    tx.objectStore("meta").put({ key: "deviceId", value: "demo-device" });
+    tx.objectStore("meta").put({ key: "isDemoDb", value: true });
+    tx.objectStore("meta").put({ key: "syncWatermarks", value: {} });
+    tx.objectStore("meta").put({ key: "purgedIds", value: {} });
+    tx.objectStore("meta").put({
+      key: "settings",
+      value: { textSize: "default", focusMode: false, leitnerIntervals: [1, 3, 7, 16, 35], backupReminderDays: 7 }
+    });
+    tx.objectStore("meta").put({ key: "demoSeededAt", value: now });
+    tx.objectStore("meta").put({ key: "demoDatasetVersion", value: DEMO_DATASET_VERSION });
+    await txPromise(tx);
+  } catch (err) {
+    try { tx.abort(); } catch {}
+    throw err;
+  }
+  if (!wasDemo) setDemoMode(false, { persist: false });
+}
+
+export async function removeLegacySampleItems() {
+  if (isDemoMode()) throw new Error("Switch off Demo mode before modifying your real library.");
+  const data = await getAllData({ includeAttachmentBlobs: false });
+  const sampleSourceIds = new Set(data.sources.filter((s) => s.origin === "sample").map((s) => s.id));
+  if (sampleSourceIds.size === 0) return { removedSources: 0 };
+  const db = await ensureReady();
+  return await new Promise((resolve, reject) => {
+    const tx = db.transaction(["sources", "notes", "meta"], "readwrite");
+    for (const sid of sampleSourceIds) tx.objectStore("sources").delete(sid);
+    for (const n of data.notes) {
+      if (n.sourceId && sampleSourceIds.has(n.sourceId)) tx.objectStore("notes").delete(n.id);
+    }
+    tx.objectStore("meta").put({ key: "sampleDataLoaded", value: false });
+    tx.oncomplete = () => resolve({ removedSources: sampleSourceIds.size });
+    tx.onerror = () => reject(tx.error || new Error("Failed to remove legacy sample items"));
+    tx.onabort = () => reject(tx.error || new Error("Transaction aborted"));
+  });
 }

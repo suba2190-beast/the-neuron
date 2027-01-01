@@ -8,6 +8,7 @@ import {
 } from "./db.js?v=2";
 import { detectPatientDataWarning } from "./restricted.js";
 import { escapeHtml } from "./search.js?v=2";
+import { icon } from "./icons.js?v=2";
 
 export const DEFAULT_LEITNER_INTERVALS = [1, 3, 7, 16, 35];
 
@@ -183,7 +184,7 @@ export function renderStudyView(root, state, ctx, initialTopicId = null) {
       root.innerHTML = `
         <div class="page-header">
           <div>
-            <p class="page-eyebrow">Study › ${it ? "Edit" : "Create"}</p>
+            <p class="page-eyebrow">Study ${icon("chevron-right", { size: 14 })} ${it ? "Edit" : "Create"}</p>
             <h1 class="page-title">${it ? "Edit study item" : "Create study item"}</h1>
           </div>
           <button type="button" class="btn" id="ed-cancel-top">Cancel</button>
@@ -324,7 +325,7 @@ export function renderStudyView(root, state, ctx, initialTopicId = null) {
                 <div class="row-actions" style="margin-top:8px;">
                   <span class="badge badge-approved">Source: ${escapeHtml(src.title)}</span>
                   ${locText ? '<span class="locator-pill">' + escapeHtml(locText) + '</span>' : ""}
-                  ${src.url ? '<a href="' + escapeHtml(src.url) + '" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Open original ↗</a>' : ""}
+                  ${src.url ? '<a href="' + escapeHtml(src.url) + '" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Open original ${icon("external-link", { size: 15 })}</a>' : ""}
                 </div>
               ` : '<p class="muted" style="margin:0;">No source linked.</p>'}
               ${srcNotes.length > 0 ? '<div class="card card-note" style="margin-top:12px;"><strong>Personal note:</strong> ' + escapeHtml(srcNotes[0].text) + '</div>' : ""}
@@ -394,8 +395,8 @@ export function renderStudyView(root, state, ctx, initialTopicId = null) {
           <p class="page-lead">Choose a topic yourself or take a suggestion based on your real history. Leitner boxes: ${intervals.join(" / ")} days.</p>
         </div>
         <div class="row-actions">
-          <button type="button" class="btn btn-primary" id="new-card-btn">+ Flashcard</button>
-          <button type="button" class="btn" id="new-q-btn">+ Short question</button>
+          <button type="button" class="btn btn-primary" id="new-card-btn">${icon("plus", { size: 15 })} Flashcard</button>
+          <button type="button" class="btn" id="new-q-btn">${icon("plus", { size: 15 })} Short question</button>
         </div>
       </div>
 

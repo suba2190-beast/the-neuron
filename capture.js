@@ -4,13 +4,14 @@
 
 import {
   saveSource, saveNote, savePdfAttachment, deleteAttachmentById, findDuplicateSource,
-  setMeta, generateId, deriveTitleFromUrl, extractPublisher
+  setMeta, generateId, deriveTitleFromUrl, extractPublisher, isDemoMode, setDemoMode, getAllData
 } from "./db.js?v=2";
 import {
   isRestrictedUrl, isRestrictedSource, defaultAccessStatusForUrl,
   parseTimestampToSeconds, formatSecondsToTimestamp, detectPatientDataWarning
 } from "./restricted.js";
 import { escapeHtml } from "./search.js?v=2";
+import { icon } from "./icons.js?v=2";
 
 // Parse Android share_target GET params (?title=...&text=...&url=...&source_app=...&shared_file=1)
 export function parseShareTargetParams(searchStr) {
@@ -300,7 +301,7 @@ export function renderCaptureView(container, state, options = {}) {
     } else if (type === "image") {
       typeFields = `
         <div class="image-placeholder" style="margin-bottom:var(--space-3);">
-          <span aria-hidden="true">[Image link]</span>
+          ${icon("image", { size: 18 })}
           <span>Only the link and description are saved. Remote images are never loaded or copied into the app.</span>
         </div>
         <div class="field">
@@ -493,12 +494,22 @@ export function renderCaptureView(container, state, options = {}) {
       dupEl.hidden = true;
 
       try {
+        let switchedFromDemo = false;
+        if (isDemoMode()) {
+          setDemoMode(false);
+          switchedFromDemo = true;
+        }
         const now = new Date().toISOString();
         const noteText = (container.querySelector("#cap-note")?.value || "").trim();
         const rawTags = (container.querySelector("#cap-tags")?.value || "")
           .split(",").map((t) => t.trim()).filter(Boolean);
         const pickedTopic = container.querySelector("#cap-topic")?.value || "";
-        const topicIds = Array.from(new Set([...acceptedTopicIds, ...(pickedTopic ? [pickedTopic] : [])]));
+        let topicIds = Array.from(new Set([...acceptedTopicIds, ...(pickedTopic ? [pickedTopic] : [])]));
+        if (switchedFromDemo && topicIds.length > 0) {
+          const realNow = await getAllData({ includeAttachmentBlobs: false });
+          const realTopicIds = new Set(realNow.topics.filter((t) => !t.deletedAt).map((t) => t.id));
+          topicIds = topicIds.filter((id) => realTopicIds.has(id));
+        }
 
         let sourcePatch = {
           type: prefill.shareKind === "text_only" ? "note" : type,
@@ -683,7 +694,7 @@ export function renderCaptureView(container, state, options = {}) {
         if (noteText) {
           await saveNote({ sourceId: saved.id, topicId: topicIds[0] || null, kind: "note", text: noteText });
         }
-        const toastMsg = mode === "later" || prefill.shareKind === "text_only" ? "Saved for later" : "Reference saved";
+        const toastMsg = switchedFromDemo ? "Saved to your library — demo switched off" : (mode === "later" || prefill.shareKind === "text_only" ? "Saved for later" : "Reference saved");
         if (onSaved) await onSaved(saved, toastMsg);
       } catch (err) {
         errEl.textContent = err?.message || String(err);
